@@ -4,6 +4,7 @@ import (
 	"bufio"
 	"context"
 	"encoding/json"
+	"fmt"
 	"io"
 	"net"
 	"net/http"
@@ -491,7 +492,7 @@ func TestWebServerEndpointsAndSSE(t *testing.T) {
 		_ = ws.Shutdown(ctx)
 	}()
 
-	baseURL := "http://127.0.0.1:" + strings.TrimPrefix(ws.server.Addr, ":")
+	baseURL := fmt.Sprintf("http://127.0.0.1:%d", cfg.WebPort)
 
 	// 1. /api/health
 	resp, err := http.Get(baseURL + "/api/health")

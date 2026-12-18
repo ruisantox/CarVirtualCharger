@@ -46,7 +46,7 @@ func NewWebServer(cfg Config, logger *RingLogger, state *AppState) (*WebServer, 
 	mux.Handle("/", ws.handleStatic())
 
 	ws.server = &http.Server{
-		Addr:              fmt.Sprintf(":%d", cfg.WebPort),
+		Addr:              fmt.Sprintf("0.0.0.0:%d", cfg.WebPort),
 		Handler:           mux,
 		ReadHeaderTimeout: 10 * time.Second,
 		WriteTimeout:      0, // Required so SSE streams stay open indefinitely
@@ -57,11 +57,11 @@ func NewWebServer(cfg Config, logger *RingLogger, state *AppState) (*WebServer, 
 }
 
 func (ws *WebServer) Start() error {
-	ln, err := net.Listen("tcp", ws.server.Addr)
+	ln, err := net.Listen("tcp4", ws.server.Addr)
 	if err != nil {
 		return fmt.Errorf("listen web server on %s: %w", ws.server.Addr, err)
 	}
-	ws.logger.Infof("web", "Web UI and API listening on http://0.0.0.0%s", ws.server.Addr)
+	ws.logger.Infof("web", "Web UI and API listening on http://%s", ws.server.Addr)
 
 	go func() {
 		if err := ws.server.Serve(ln); err != nil && !errors.Is(err, http.ErrServerClosed) {
