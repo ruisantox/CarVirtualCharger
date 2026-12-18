@@ -1,0 +1,216 @@
+package main
+
+import (
+	"context"
+	"embed"
+	"encoding/json"
+	"errors"
+	"fmt"
+	"io/fs"
+	"net"
+	"net/http"
+	"strconv"
+	"strings"
+	"time"
+)
+
+//go:embed all:ui/dist
+var embeddedUIFS embed.FS
+
+type WebServer struct {
+	cfg    Config
+	logger *RingLogger
+	state  *AppState
+	server *http.Server
+	uiRoot fs.FS
+}
+
+func NewWebServer(cfg Config, logger *RingLogger, state *AppState) (*WebServer, error) {
+	sub, err := fs.Sub(embeddedUIFS, "ui/dist")
+	if err != nil {
+		return nil, fmt.Errorf("load embedded UI filesystem: %w", err)
+	}
+
+	ws := &WebServer{
+		cfg:    cfg,
+		logger: logger,
+		state:  state,
+		uiRoot: sub,
+	}
+
+	mux := http.NewServeMux()
+	mux.HandleFunc("GET /api/health", ws.handleHealth)
+	mux.HandleFunc("GET /api/status", ws.handleStatus)
+	mux.HandleFunc("GET /api/logs", ws.handleLogs)
+	mux.HandleFunc("GET /api/logs/stream", ws.handleLogsStream)
+	mux.Handle("/", ws.handleStatic())
+
+	ws.server = &http.Server{
+		Addr:              fmt.Sprintf(":%d", cfg.WebPort),
+		Handler:           mux,
+		ReadHeaderTimeout: 10 * time.Second,
+		WriteTimeout:      0, // Required so SSE streams stay open indefinitely
+		IdleTimeout:       120 * time.Second,
+	}
+
+	return ws, nil
+}
+
+func (ws *WebServer) Start() error {
+	ln, err := net.Listen("tcp", ws.server.Addr)
+	if err != nil {
+		return fmt.Errorf("listen web server on %s: %w", ws.server.Addr, err)
+	}
+	ws.logger.Infof("web", "Web UI and API listening on http://0.0.0.0%s", ws.server.Addr)
+
+	go func() {
+		if err := ws.server.Serve(ln); err != nil && !errors.Is(err, http.ErrServerClosed) {
+			ws.logger.Errorf("web", "HTTP server error: %v", err)
+		}
+	}()
+	return nil
+}
+
+func (ws *WebServer) Shutdown(ctx context.Context) error {
+	if ws.server == nil {
+		return nil
+	}
+	ws.logger.Infof("web", "Shutting down web server")
+	return ws.server.Shutdown(ctx)
+}
+
+func writeJSON(w http.ResponseWriter, statusCode int, payload any) {
+	w.Header().Set("Content-Type", "application/json; charset=utf-8")
+	w.Header().Set("Cache-Control", "no-store")
+	w.WriteHeader(statusCode)
+	_ = json.NewEncoder(w).Encode(payload)
+}
+
+func (ws *WebServer) handleHealth(w http.ResponseWriter, r *http.Request) {
+	writeJSON(w, http.StatusOK, map[string]string{"status": "ok"})
+}
+
+func (ws *WebServer) handleStatus(w http.ResponseWriter, r *http.Request) {
+	writeJSON(w, http.StatusOK, ws.state.Snapshot())
+}
+
+func (ws *WebServer) handleLogs(w http.ResponseWriter, r *http.Request) {
+	q := r.URL.Query()
+	limit := MaxLogBufferSize
+	if rawLimit := strings.TrimSpace(q.Get("limit")); rawLimit != "" {
+		if parsed, err := strconv.Atoi(rawLimit); err == nil && parsed > 0 {
+			limit = parsed
+		}
+	}
+	entries := ws.logger.Recent(limit, q.Get("level"), q.Get("module"))
+	writeJSON(w, http.StatusOK, entries)
+}
+
+func (ws *WebServer) handleLogsStream(w http.ResponseWriter, r *http.Request) {
+	flusher, ok := w.(http.Flusher)
+	if !ok {
+		http.Error(w, "streaming unsupported", http.StatusInternalServerError)
+		return
+	}
+
+	q := r.URL.Query()
+	levelFilter := strings.ToUpper(strings.TrimSpace(q.Get("level")))
+	if levelFilter == "ALL" {
+		levelFilter = ""
+	}
+	moduleFilter := strings.ToLower(strings.TrimSpace(q.Get("module")))
+	if moduleFilter == "all" {
+		moduleFilter = ""
+	}
+
+	w.Header().Set("Content-Type", "text/event-stream; charset=utf-8")
+	w.Header().Set("Cache-Control", "no-cache, no-transform")
+	w.Header().Set("Connection", "keep-alive")
+	w.Header().Set("X-Accel-Buffering", "no")
+
+	ch, cancel := ws.logger.Subscribe()
+	defer cancel()
+
+	var lastID uint64
+	recent := ws.logger.Recent(MaxLogBufferSize, levelFilter, moduleFilter)
+	for _, entry := range recent {
+		if entry.ID > lastID {
+			lastID = entry.ID
+		}
+		if !writeSSEEntry(w, entry) {
+			return
+		}
+	}
+	flusher.Flush()
+
+	keepAlive := time.NewTicker(20 * time.Second)
+	defer keepAlive.Stop()
+
+	ctx := r.Context()
+	for {
+		select {
+		case <-ctx.Done():
+			return
+		case entry := <-ch:
+			if entry.ID <= lastID {
+				continue
+			}
+			if levelFilter != "" && entry.Level != levelFilter {
+				continue
+			}
+			if moduleFilter != "" && strings.ToLower(entry.Module) != moduleFilter {
+				continue
+			}
+			lastID = entry.ID
+			if !writeSSEEntry(w, entry) {
+				return
+			}
+			flusher.Flush()
+		case <-keepAlive.C:
+			if _, err := fmt.Fprint(w, ": ping\n\n"); err != nil {
+				return
+			}
+			flusher.Flush()
+		}
+	}
+}
+
+func writeSSEEntry(w http.ResponseWriter, entry LogEntry) bool {
+	encoded, err := json.Marshal(entry)
+	if err != nil {
+		return true
+	}
+	if _, err := fmt.Fprintf(w, "event: log\ndata: %s\n\n", encoded); err != nil {
+		return false
+	}
+	return true
+}
+
+func (ws *WebServer) handleStatic() http.Handler {
+	fileServer := http.FileServer(http.FS(ws.uiRoot))
+	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if strings.HasPrefix(r.URL.Path, "/api/") {
+			http.NotFound(w, r)
+			return
+		}
+
+		cleanPath := strings.TrimPrefix(r.URL.Path, "/")
+		if cleanPath == "" {
+			cleanPath = "index.html"
+		}
+
+		if info, err := fs.Stat(ws.uiRoot, cleanPath); err == nil && !info.IsDir() {
+			fileServer.ServeHTTP(w, r)
+			return
+		}
+
+		indexBytes, err := fs.ReadFile(ws.uiRoot, "index.html")
+		if err != nil {
+			http.Error(w, "embedded UI unavailable", http.StatusInternalServerError)
+			return
+		}
+		w.Header().Set("Content-Type", "text/html; charset=utf-8")
+		w.WriteHeader(http.StatusOK)
+		_, _ = w.Write(indexBytes)
+	})
+}

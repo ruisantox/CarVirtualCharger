@@ -1,0 +1,48 @@
+services:
+  car-virtual-charger:
+    build:
+      context: .
+      dockerfile: Dockerfile
+    image: car-virtual-charger:latest
+    container_name: car-virtual-charger
+    restart: unless-stopped
+    # Host network is required for mDNS (_ship._tcp on UDP 5353) discovery with Victron GX
+    network_mode: host
+    volumes:
+      - ./data:/data
+    environment:
+      # Core / Phase 1 (EEBUS + Web UI)
+      DATA_DIR: /data
+      LOG_LEVEL: ${LOG_LEVEL:-INFO}
+      WEB_PORT: ${WEB_PORT:-8099}
+      EEBUS_PORT: ${EEBUS_PORT:-4712}
+      EEBUS_VENDOR_CODE: ${EEBUS_VENDOR_CODE:-CarVirtualCharger}
+      EEBUS_BRAND: ${EEBUS_BRAND:-VirtualEVSE}
+      EEBUS_MODEL: ${EEBUS_MODEL:-CarVirtualCharger}
+      EEBUS_SERIAL: ${EEBUS_SERIAL:-CVC-000001}
+      EEBUS_COUNTRY: ${EEBUS_COUNTRY:-NL}
+      EEBUS_INTERFACES: ${EEBUS_INTERFACES:-}
+      EEBUS_AUTO_ACCEPT: ${EEBUS_AUTO_ACCEPT:-true}
+      EEBUS_MDNS_PROVIDER: ${EEBUS_MDNS_PROVIDER:-zeroconf}
+      EEBUS_MIN_POWER_W: ${EEBUS_MIN_POWER_W:-}
+      EEBUS_MAX_POWER_W: ${EEBUS_MAX_POWER_W:-}
+
+      # Phase 2 (Optional Volvo Energy API v2)
+      ENABLE_VOLVO: ${ENABLE_VOLVO:-false}
+      VOLVO_VIN: ${VOLVO_VIN:-}
+      VOLVO_API_KEY: ${VOLVO_API_KEY:-}
+      VOLVO_CLIENT_ID: ${VOLVO_CLIENT_ID:-}
+      VOLVO_CLIENT_SECRET: ${VOLVO_CLIENT_SECRET:-}
+      VOLVO_REFRESH_TOKEN: ${VOLVO_REFRESH_TOKEN:-}
+      VOLVO_ACCESS_TOKEN: ${VOLVO_ACCESS_TOKEN:-}
+      VOLVO_POLL_INTERVAL_SECONDS: ${VOLVO_POLL_INTERVAL_SECONDS:-60}
+
+      # Phase 3 (Optional Shelly Pro 3EM local RPC)
+      ENABLE_SHELLY: ${ENABLE_SHELLY:-false}
+      SHELLY_IP: ${SHELLY_IP:-}
+      SHELLY_SINGLE_PHASE: ${SHELLY_SINGLE_PHASE:-false}
+      SHELLY_PHASE_CHANNEL: ${SHELLY_PHASE_CHANNEL:-0}
+      SHELLY_ACTIVE_THRESHOLD_W: ${SHELLY_ACTIVE_THRESHOLD_W:-50.0}
+      SHELLY_POLL_INTERVAL_SECONDS: ${SHELLY_POLL_INTERVAL_SECONDS:-10}
+      SHELLY_USERNAME: ${SHELLY_USERNAME:-}
+      SHELLY_PASSWORD: ${SHELLY_PASSWORD:-}

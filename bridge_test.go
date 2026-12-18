@@ -1,0 +1,604 @@
+package main
+
+import (
+	"bufio"
+	"context"
+	"encoding/json"
+	"io"
+	"net"
+	"net/http"
+	"net/http/httptest"
+	"os"
+	"path/filepath"
+	"strings"
+	"sync/atomic"
+	"testing"
+	"time"
+
+	"github.com/enbility/eebus-go/features/server"
+	shipapi "github.com/enbility/ship-go/api"
+	"github.com/enbility/spine-go/model"
+)
+
+func getFreePort(t *testing.T) int {
+	t.Helper()
+	ln, err := net.Listen("tcp", "127.0.0.1:0")
+	if err != nil {
+		t.Fatalf("allocate free port: %v", err)
+	}
+	port := ln.Addr().(*net.TCPAddr).Port
+	_ = ln.Close()
+	return port
+}
+
+func testBaseConfig(t *testing.T) Config {
+	t.Helper()
+	webPort := getFreePort(t)
+	eebusPort := getFreePort(t)
+	for eebusPort == webPort {
+		eebusPort = getFreePort(t)
+	}
+	return Config{
+		DataDir:               t.TempDir(),
+		LogLevel:              LevelDebug,
+		WebPort:               webPort,
+		EEBUSPort:             eebusPort,
+		EEBUSVendorCode:       "CarVirtualCharger",
+		EEBUSBrand:            "VirtualEVSE",
+		EEBUSModel:            "CarVirtualCharger",
+		EEBUSSerial:           "CVC-TEST-01",
+		EEBUSCountry:          "NL",
+		EEBUSAutoAccept:       true,
+		EEBUSMDNSProvider:     "zeroconf",
+		EEBUSMinPowerW:        4140,
+		EEBUSMaxPowerW:        11000,
+		VolvoTokenURL:         defaultVolvoTokenURL,
+		VolvoAPIBaseURL:       defaultVolvoAPIBaseURL,
+		VolvoPollInterval:     60 * time.Second,
+		ShellyActiveThreshold: 50.0,
+		ShellyPollInterval:    10 * time.Second,
+	}
+}
+
+func TestEEBUSCertificatePersistence(t *testing.T) {
+	dir := t.TempDir()
+	logger := NewRingLogger(LevelInfo)
+	logger.SetOutput(io.Discard)
+
+	cert1, ski1, err := loadOrCreateEEBUSCertificate(dir, "CarVirtualCharger", "VirtualEVSE", "NL", "Test-01", logger)
+	if err != nil {
+		t.Fatalf("initial cert generation failed: %v", err)
+	}
+	if len(ski1) != 40 {
+		t.Fatalf("expected 40-char SKI, got %q (len=%d)", ski1, len(ski1))
+	}
+	if len(cert1.Certificate) == 0 {
+		t.Fatalf("expected non-empty certificate chain")
+	}
+
+	keyInfo, err := os.Stat(filepath.Join(dir, eebusKeyFilename))
+	if err != nil {
+		t.Fatalf("expected key file to exist: %v", err)
+	}
+	if keyInfo.Mode().Perm() != 0o600 {
+		t.Fatalf("expected key file perm 0600, got %o", keyInfo.Mode().Perm())
+	}
+
+	_, ski2, err := loadOrCreateEEBUSCertificate(dir, "CarVirtualCharger", "VirtualEVSE", "NL", "Test-01", logger)
+	if err != nil {
+		t.Fatalf("reload persisted cert failed: %v", err)
+	}
+	if ski1 != ski2 {
+		t.Fatalf("SKI changed across restart: %s != %s", ski1, ski2)
+	}
+}
+
+func TestEEBUSBridgeSetupAndTelemetry(t *testing.T) {
+	cfg := testBaseConfig(t)
+	logger := NewRingLogger(LevelInfo)
+	logger.SetOutput(io.Discard)
+	state := NewAppState(cfg)
+
+	bridge, err := NewEEBUSBridge(cfg, logger, state)
+	if err != nil {
+		t.Fatalf("NewEEBUSBridge failed: %v", err)
+	}
+
+	if len(bridge.SKI()) != 40 {
+		t.Fatalf("invalid bridge SKI: %q", bridge.SKI())
+	}
+	if !bridge.AllowWaitingForTrust(shipapi.NewServiceIdentity(bridge.SKI(), "", "remote-gx")) {
+		t.Fatalf("expected AllowWaitingForTrust to return true")
+	}
+
+	localDev := bridge.svc.LocalDevice()
+	evseEntity := localDev.EntityForType(model.EntityTypeTypeEVSE)
+	if evseEntity == nil {
+		t.Fatalf("expected EVSE entity on local SPINE device")
+	}
+	if !evseEntity.HasUseCaseSupport(model.UseCaseFilterType{
+		Actor:       model.UseCaseActorTypeEVSE,
+		UseCaseName: model.UseCaseNameTypeEVSECommissioningAndConfiguration,
+	}) {
+		t.Fatalf("EVSE missing EVSECC use case support")
+	}
+	if !evseEntity.HasUseCaseSupport(model.UseCaseFilterType{
+		Actor:       model.UseCaseActorTypeMonitoredUnit,
+		UseCaseName: model.UseCaseNameTypeMonitoringOfPowerConsumption,
+	}) {
+		t.Fatalf("EVSE missing MPC use case support")
+	}
+
+	evEntity := localDev.EntityForType(model.EntityTypeTypeEV)
+	if evEntity == nil {
+		t.Fatalf("expected EV entity on local SPINE device")
+	}
+	for _, ucName := range []model.UseCaseNameType{
+		model.UseCaseNameTypeEVCommissioningAndConfiguration,
+		model.UseCaseNameTypeMeasurementOfElectricityDuringEVCharging,
+		model.UseCaseNameTypeEVStateOfCharge,
+	} {
+		if !evEntity.HasUseCaseSupport(model.UseCaseFilterType{
+			Actor:       model.UseCaseActorTypeEV,
+			UseCaseName: ucName,
+		}) {
+			t.Fatalf("EV missing use case %s", ucName)
+		}
+	}
+
+	soc := 76.5
+	telemetry := BridgeTelemetry{
+		OperatingState:  model.DeviceDiagnosisOperatingStateTypeNormalOperation,
+		PowerW:          7360,
+		TotalEnergyWh:   42150,
+		SessionEnergyWh: 1850,
+		PhasePowersW:    map[string]float64{"a": 2450, "b": 2455, "c": 2455},
+		PhaseCurrentsA:  map[string]float64{"a": 10.6, "b": 10.7, "c": 10.7},
+		PhaseVoltagesV:  map[string]float64{"a": 231, "b": 230, "c": 229},
+		SocPercent:      &soc,
+	}
+	if err := bridge.ApplyTelemetry(telemetry); err != nil {
+		t.Fatalf("ApplyTelemetry failed: %v", err)
+	}
+
+	p, err := bridge.ucMPC.Power()
+	if err != nil || p != 7360 {
+		t.Fatalf("unexpected MPC Power: val=%v err=%v", p, err)
+	}
+	e, err := bridge.ucMPC.EnergyConsumed()
+	if err != nil || e != 42150 {
+		t.Fatalf("unexpected MPC EnergyConsumed: val=%v err=%v", e, err)
+	}
+
+	evDiag, err := server.NewDeviceDiagnosis(evEntity)
+	if err != nil {
+		t.Fatalf("EV DeviceDiagnosis server failed: %v", err)
+	}
+	diagData, err := evDiag.GetState()
+	if err != nil || diagData.OperatingState == nil || *diagData.OperatingState != model.DeviceDiagnosisOperatingStateTypeNormalOperation {
+		t.Fatalf("unexpected EV OperatingState: %+v err=%v", diagData, err)
+	}
+}
+
+func TestVolvoTokenRotationAndEnergyState(t *testing.T) {
+	var tokenCalls atomic.Int32
+	var stateCalls atomic.Int32
+
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		switch {
+		case r.Method == http.MethodPost && r.URL.Path == "/token":
+			user, pass, ok := r.BasicAuth()
+			if !ok || user != "test-client" || pass != "test-secret" {
+				http.Error(w, "bad client auth", http.StatusUnauthorized)
+				return
+			}
+			if err := r.ParseForm(); err != nil {
+				http.Error(w, err.Error(), http.StatusBadRequest)
+				return
+			}
+			if r.Form.Get("grant_type") != "refresh_token" {
+				http.Error(w, "unexpected grant_type", http.StatusBadRequest)
+				return
+			}
+			n := tokenCalls.Add(1)
+			rt := r.Form.Get("refresh_token")
+			w.Header().Set("Content-Type", "application/json")
+			if n == 1 {
+				if rt != "refresh-init" {
+					http.Error(w, "expected refresh-init", http.StatusBadRequest)
+					return
+				}
+				_ = json.NewEncoder(w).Encode(map[string]any{
+					"access_token":  "access-rotated-1",
+					"refresh_token": "refresh-rotated-2",
+					"token_type":    "Bearer",
+					"expires_in":    3600,
+				})
+				return
+			}
+			if rt != "refresh-rotated-2" {
+				http.Error(w, "expected refresh-rotated-2", http.StatusBadRequest)
+				return
+			}
+			_ = json.NewEncoder(w).Encode(map[string]any{
+				"access_token":  "access-rotated-2",
+				"refresh_token": "refresh-rotated-3",
+				"token_type":    "Bearer",
+				"expires_in":    3600,
+			})
+
+		case r.Method == http.MethodGet && r.URL.Path == "/energy/v2/vehicles/YV1TESTVIN0000001/state":
+			if r.Header.Get("vcc-api-key") != "my-vcc-key" {
+				http.Error(w, "missing vcc-api-key", http.StatusForbidden)
+				return
+			}
+			n := stateCalls.Add(1)
+			auth := r.Header.Get("Authorization")
+			if n == 1 && auth == "Bearer access-rotated-1" {
+				// Simulate expired token on first try to verify 401 -> refresh -> retry
+				http.Error(w, "expired", http.StatusUnauthorized)
+				return
+			}
+			if auth != "Bearer access-rotated-2" {
+				http.Error(w, "unexpected bearer token: "+auth, http.StatusUnauthorized)
+				return
+			}
+			w.Header().Set("Content-Type", "application/json")
+			_, _ = w.Write([]byte(`{
+				"chargerConnectionStatus": {"status": "OK", "value": "CONNECTED", "updatedAt": "2026-12-18T17:00:00Z"},
+				"chargingStatus": {"status": "OK", "value": "CHARGING", "updatedAt": "2026-12-18T17:00:00Z"},
+				"chargingType": {"status": "OK", "value": "AC", "updatedAt": "2026-12-18T17:00:00Z"},
+				"batteryChargeLevel": {"status": "OK", "value": 78.5, "unit": "percentage", "updatedAt": "2026-12-18T17:00:00Z"},
+				"electricRange": {"status": "OK", "value": 310, "unit": "km", "updatedAt": "2026-12-18T17:00:00Z"}
+			}`))
+
+		default:
+			http.NotFound(w, r)
+		}
+	}))
+	defer srv.Close()
+
+	cfg := testBaseConfig(t)
+	cfg.EnableVolvo = true
+	cfg.VolvoVIN = "YV1TESTVIN0000001"
+	cfg.VolvoAPIKey = "my-vcc-key"
+	cfg.VolvoClientID = "test-client"
+	cfg.VolvoClientSecret = "test-secret"
+	cfg.VolvoRefreshToken = "refresh-init"
+	cfg.VolvoTokenURL = srv.URL + "/token"
+	cfg.VolvoAPIBaseURL = srv.URL + "/energy/v2"
+
+	logger := NewRingLogger(LevelInfo)
+	logger.SetOutput(io.Discard)
+
+	poller, err := NewVolvoPoller(cfg, logger, srv.Client())
+	if err != nil {
+		t.Fatalf("NewVolvoPoller failed: %v", err)
+	}
+
+	st, err := poller.PollOnce(context.Background())
+	if err != nil {
+		t.Fatalf("PollOnce failed: %v", err)
+	}
+	if !st.Available || st.ChargerConnectionStatus != "CONNECTED" || st.ChargingStatus != "CHARGING" {
+		t.Fatalf("unexpected Volvo state: %+v", st)
+	}
+	if st.BatteryChargeLevel == nil || *st.BatteryChargeLevel != 78.5 {
+		t.Fatalf("unexpected BatteryChargeLevel: %+v", st.BatteryChargeLevel)
+	}
+	if st.ElectricRangeKm == nil || *st.ElectricRangeKm != 310 {
+		t.Fatalf("unexpected ElectricRangeKm: %+v", st.ElectricRangeKm)
+	}
+
+	rawToken, err := os.ReadFile(cfg.VolvoTokenFile())
+	if err != nil {
+		t.Fatalf("expected volvo_token.json to be persisted: %v", err)
+	}
+	var saved volvoTokenFile
+	if err := json.Unmarshal(rawToken, &saved); err != nil {
+		t.Fatalf("decode persisted token file: %v", err)
+	}
+	if saved.RefreshToken != "refresh-rotated-3" || saved.AccessToken != "access-rotated-2" {
+		t.Fatalf("unexpected persisted tokens: %+v", saved)
+	}
+
+	// Verify restart loads rotated refresh token from /data/volvo_token.json
+	poller2, err := NewVolvoPoller(cfg, logger, srv.Client())
+	if err != nil {
+		t.Fatalf("NewVolvoPoller restart failed: %v", err)
+	}
+	if poller2.tokens.RefreshToken != "refresh-rotated-3" {
+		t.Fatalf("expected restarted poller to load refresh-rotated-3, got %q", poller2.tokens.RefreshToken)
+	}
+}
+
+func TestShellyPollerThreePhaseAndSinglePhase(t *testing.T) {
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.URL.Path != "/rpc/Shelly.GetStatus" {
+			http.NotFound(w, r)
+			return
+		}
+		w.Header().Set("Content-Type", "application/json")
+		_, _ = w.Write([]byte(`{
+			"em:0": {
+				"id": 0,
+				"a_current": 10.5, "a_voltage": 230.2, "a_act_power": 2417.1,
+				"b_current": 10.6, "b_voltage": 231.0, "b_act_power": 2448.6,
+				"c_current": 10.7, "c_voltage": 229.8, "c_act_power": 2458.8,
+				"total_act_power": 7324.5
+			},
+			"emdata:0": {
+				"id": 0,
+				"total_act": 123456.7
+			},
+			"em1:1": {
+				"id": 1,
+				"current": 15.3,
+				"voltage": 230.1,
+				"act_power": 3520.2
+			},
+			"em1data:1": {
+				"id": 1,
+				"total_act": 9876.5
+			}
+		}`))
+	}))
+	defer srv.Close()
+
+	logger := NewRingLogger(LevelInfo)
+	logger.SetOutput(io.Discard)
+
+	// 3-phase mode
+	cfg3 := testBaseConfig(t)
+	cfg3.EnableShelly = true
+	cfg3.ShellyIP = srv.URL
+	cfg3.ShellySinglePhase = false
+
+	p3 := NewShellyPoller(cfg3, logger, srv.Client())
+	st3, err := p3.PollOnce(context.Background())
+	if err != nil {
+		t.Fatalf("3-phase PollOnce failed: %v", err)
+	}
+	if !st3.Available || st3.PowerW != 7324.5 || st3.TotalEnergyWh != 123456.7 {
+		t.Fatalf("unexpected 3-phase state: %+v", st3)
+	}
+	if st3.PhasePowersW["a"] != 2417.1 || st3.PhaseCurrentsA["b"] != 10.6 || st3.PhaseVoltagesV["c"] != 229.8 {
+		t.Fatalf("unexpected 3-phase per-phase values: %+v", st3)
+	}
+
+	// Single-phase mode on channel 1
+	cfg1 := testBaseConfig(t)
+	cfg1.EnableShelly = true
+	cfg1.ShellyIP = srv.URL
+	cfg1.ShellySinglePhase = true
+	cfg1.ShellyPhaseChannel = 1
+
+	p1 := NewShellyPoller(cfg1, logger, srv.Client())
+	st1, err := p1.PollOnce(context.Background())
+	if err != nil {
+		t.Fatalf("1-phase PollOnce failed: %v", err)
+	}
+	if !st1.Available || st1.PowerW != 3520.2 || st1.TotalEnergyWh != 9876.5 {
+		t.Fatalf("unexpected 1-phase state: %+v", st1)
+	}
+	if st1.PhasePowersW["a"] != 3520.2 || st1.PhaseCurrentsA["a"] != 15.3 || st1.PhaseVoltagesV["a"] != 230.1 {
+		t.Fatalf("unexpected 1-phase mapped values: %+v", st1)
+	}
+}
+
+func TestTelemetryFusionAndPublicChargerFiltering(t *testing.T) {
+	// 1. Phase 1 test mode
+	cfg := testBaseConfig(t)
+	state := NewAppState(cfg)
+	tel := state.CurrentTelemetry()
+	if tel.Mode != "phase1_test" || tel.OperatingState != model.DeviceDiagnosisOperatingStateTypeStandby || tel.PowerW != 0 {
+		t.Fatalf("unexpected Phase 1 test mode telemetry: %+v", tel)
+	}
+
+	// 2. Volvo + Shelly combined mode
+	cfg.EnableVolvo = true
+	cfg.EnableShelly = true
+	state = NewAppState(cfg)
+	state.SetPhase2Status(true, true, "running", "active")
+	state.SetPhase3Status(true, true, "running", "active")
+
+	soc := 62.0
+	// Case A: Car is charging on a public DC fast charger while home Shelly shows 12.5W (<= 50W)
+	state.UpdateVolvo(VolvoState{
+		Available:               true,
+		ChargerConnectionStatus: "CONNECTED",
+		ChargingStatus:          "CHARGING",
+		ChargingType:            "DC",
+		BatteryChargeLevel:      &soc,
+	})
+	tel = state.UpdateShelly(ShellyState{
+		Available:     true,
+		PowerW:        12.5,
+		TotalEnergyWh: 10000,
+	})
+	if tel.Mode != "volvo_and_shelly" || !tel.PublicChargerIgnored || tel.HomeChargingActive || tel.PowerW != 0 || tel.OperatingState != model.DeviceDiagnosisOperatingStateTypeStandby {
+		t.Fatalf("expected public charger to be ignored as standby 0W, got: %+v", tel)
+	}
+
+	// Case B: Car is plugged in at home and waiting (idle)
+	tel = state.UpdateVolvo(VolvoState{
+		Available:               true,
+		ChargerConnectionStatus: "CONNECTED",
+		ChargingStatus:          "IDLE",
+		ChargingType:            "AC",
+		BatteryChargeLevel:      &soc,
+	})
+	if tel.PublicChargerIgnored || !tel.CarConnected || tel.HomeChargingActive || tel.OperatingState != model.DeviceDiagnosisOperatingStateTypeStandby {
+		t.Fatalf("expected plugged idle at home, got: %+v", tel)
+	}
+
+	// Case C: Home charger ramps up above 50W -> Active home charging & session energy starts tracking
+	tel = state.UpdateShelly(ShellyState{
+		Available:      true,
+		PowerW:         7360,
+		TotalEnergyWh:  10500,
+		PhasePowersW:   map[string]float64{"a": 2450, "b": 2455, "c": 2455},
+		PhaseCurrentsA: map[string]float64{"a": 10.6, "b": 10.7, "c": 10.7},
+		PhaseVoltagesV: map[string]float64{"a": 230, "b": 230, "c": 230},
+	})
+	if !tel.HomeChargingActive || tel.OperatingState != model.DeviceDiagnosisOperatingStateTypeNormalOperation || tel.PowerW != 7360 {
+		t.Fatalf("expected active home charging at 7360W, got: %+v", tel)
+	}
+	tel = state.UpdateShelly(ShellyState{
+		Available:     true,
+		PowerW:        7360,
+		TotalEnergyWh: 12000,
+	})
+	if tel.SessionEnergyWh != 1500 {
+		t.Fatalf("expected session energy delta 1500Wh, got %v", tel.SessionEnergyWh)
+	}
+
+	// 3. Shelly-only mode
+	cfgShelly := testBaseConfig(t)
+	cfgShelly.EnableShelly = true
+	stateShelly := NewAppState(cfgShelly)
+	stateShelly.SetPhase3Status(true, true, "running", "active")
+	tel = stateShelly.UpdateShelly(ShellyState{
+		Available:     true,
+		PowerW:        3600,
+		TotalEnergyWh: 5000,
+	})
+	if tel.Mode != "shelly_only" || !tel.HomeChargingActive || tel.PowerW != 3600 {
+		t.Fatalf("unexpected shelly_only telemetry: %+v", tel)
+	}
+}
+
+func TestWebServerEndpointsAndSSE(t *testing.T) {
+	cfg := testBaseConfig(t)
+	logger := NewRingLogger(LevelInfo)
+	logger.SetOutput(io.Discard)
+	logger.Infof("core", "initial test log line")
+
+	state := NewAppState(cfg)
+	state.SetEEBUSIdentity("0123456789abcdef0123456789abcdef01234567", "VirtualEVSE-CarVirtualCharger-CVC-TEST-01")
+	state.SetPhase1Status("running", "EEBUS active")
+
+	ws, err := NewWebServer(cfg, logger, state)
+	if err != nil {
+		t.Fatalf("NewWebServer failed: %v", err)
+	}
+	if err := ws.Start(); err != nil {
+		t.Fatalf("WebServer Start failed: %v", err)
+	}
+	defer func() {
+		ctx, cancel := context.WithTimeout(context.Background(), 2*time.Second)
+		defer cancel()
+		_ = ws.Shutdown(ctx)
+	}()
+
+	baseURL := "http://127.0.0.1:" + strings.TrimPrefix(ws.server.Addr, ":")
+
+	// 1. /api/health
+	resp, err := http.Get(baseURL + "/api/health")
+	if err != nil {
+		t.Fatalf("GET /api/health failed: %v", err)
+	}
+	_ = resp.Body.Close()
+	if resp.StatusCode != http.StatusOK {
+		t.Fatalf("GET /api/health status = %d", resp.StatusCode)
+	}
+
+	// 2. /api/status
+	resp, err = http.Get(baseURL + "/api/status")
+	if err != nil {
+		t.Fatalf("GET /api/status failed: %v", err)
+	}
+	var snap StatusSnapshot
+	if err := json.NewDecoder(resp.Body).Decode(&snap); err != nil {
+		_ = resp.Body.Close()
+		t.Fatalf("decode /api/status failed: %v", err)
+	}
+	_ = resp.Body.Close()
+	if snap.EEBUS.SKI != "0123456789abcdef0123456789abcdef01234567" {
+		t.Fatalf("unexpected SKI in /api/status: %q", snap.EEBUS.SKI)
+	}
+
+	// 3. /api/logs
+	resp, err = http.Get(baseURL + "/api/logs")
+	if err != nil {
+		t.Fatalf("GET /api/logs failed: %v", err)
+	}
+	var entries []LogEntry
+	if err := json.NewDecoder(resp.Body).Decode(&entries); err != nil {
+		_ = resp.Body.Close()
+		t.Fatalf("decode /api/logs failed: %v", err)
+	}
+	_ = resp.Body.Close()
+	if len(entries) == 0 || entries[0].Message != "initial test log line" {
+		t.Fatalf("unexpected /api/logs entries: %+v", entries)
+	}
+
+	// 4. /api/logs/stream (SSE)
+	sseCtx, sseCancel := context.WithTimeout(context.Background(), 3*time.Second)
+	defer sseCancel()
+	req, _ := http.NewRequestWithContext(sseCtx, http.MethodGet, baseURL+"/api/logs/stream", nil)
+	sseResp, err := http.DefaultClient.Do(req)
+	if err != nil {
+		t.Fatalf("GET /api/logs/stream failed: %v", err)
+	}
+	defer sseResp.Body.Close()
+
+	// Emit a live log entry after SSE subscription is open
+	go func() {
+		time.Sleep(100 * time.Millisecond)
+		logger.Infof("shelly", "live sse test event")
+	}()
+
+	scanner := bufio.NewScanner(sseResp.Body)
+	foundLive := false
+	for scanner.Scan() {
+		line := scanner.Text()
+		if strings.Contains(line, "live sse test event") {
+			foundLive = true
+			break
+		}
+	}
+	if !foundLive {
+		t.Fatalf("did not receive live SSE log event (err=%v)", scanner.Err())
+	}
+
+	// 5. Embedded React UI /
+	resp, err = http.Get(baseURL + "/")
+	if err != nil {
+		t.Fatalf("GET / failed: %v", err)
+	}
+	htmlBytes, _ := io.ReadAll(resp.Body)
+	_ = resp.Body.Close()
+	if resp.StatusCode != http.StatusOK || !strings.Contains(string(htmlBytes), "CarVirtualCharger") {
+		t.Fatalf("unexpected embedded UI response: status=%d body=%s", resp.StatusCode, string(htmlBytes))
+	}
+}
+
+func TestConfigOptionsJSONFallback(t *testing.T) {
+	dir := t.TempDir()
+	optionsJSON := `{
+		"log_level": "DEBUG",
+		"enable_volvo": true,
+		"volvo_vin": "yv1test1234567890",
+		"enable_shelly": true,
+		"shelly_ip": "192.168.1.50",
+		"shelly_single_phase": true
+	}`
+	if err := os.WriteFile(filepath.Join(dir, "options.json"), []byte(optionsJSON), 0o600); err != nil {
+		t.Fatalf("write options.json: %v", err)
+	}
+
+	t.Setenv("DATA_DIR", dir)
+	t.Setenv("SHELLY_IP", "10.0.0.99") // env var must override options.json
+
+	cfg, err := LoadConfig()
+	if err != nil {
+		t.Fatalf("LoadConfig failed: %v", err)
+	}
+	if cfg.LogLevel != LevelDebug || !cfg.EnableVolvo || cfg.VolvoVIN != "YV1TEST1234567890" {
+		t.Fatalf("unexpected config from options.json: %+v", cfg)
+	}
+	if !cfg.ShellySinglePhase || cfg.ShellyIP != "10.0.0.99" {
+		t.Fatalf("expected env override on SHELLY_IP and single phase from options.json: %+v", cfg)
+	}
+}

@@ -1,0 +1,6 @@
+.git
+data
+.env
+car-virtual-charger
+ui/node_modules
+ui/dist

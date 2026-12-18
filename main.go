@@ -1,0 +1,534 @@
+package main
+
+import (
+	"context"
+	"fmt"
+	"os"
+	"os/signal"
+	"sync"
+	"syscall"
+	"time"
+
+	"github.com/enbility/spine-go/model"
+)
+
+const appVersion = "1.0.0"
+
+type ServiceMeta struct {
+	Name          string    `json:"name"`
+	Version       string    `json:"version"`
+	StartedAt     time.Time `json:"started_at"`
+	UptimeSeconds int64     `json:"uptime_seconds"`
+}
+
+type ModuleStatus struct {
+	Enabled    bool   `json:"enabled"`
+	Configured bool   `json:"configured"`
+	Status     string `json:"status"`
+	Detail     string `json:"detail"`
+}
+
+type ModulesStatus struct {
+	Phase1EEBUS  ModuleStatus `json:"phase1_eebus"`
+	Phase2Volvo  ModuleStatus `json:"phase2_volvo"`
+	Phase3Shelly ModuleStatus `json:"phase3_shelly"`
+}
+
+type EEBUSStatus struct {
+	SKI                string              `json:"ski"`
+	SKIFormatted       string              `json:"ski_formatted"`
+	ShipID             string              `json:"ship_id"`
+	Port               int                 `json:"port"`
+	AutoAccept         bool                `json:"auto_accept"`
+	PairingState       string              `json:"pairing_state"`
+	PairingLabel       string              `json:"pairing_label"`
+	UseCases           []string            `json:"use_cases"`
+	ConnectedPeers     []PeerInfo          `json:"connected_peers"`
+	DiscoveredServices []DiscoveredService `json:"discovered_services"`
+}
+
+type BridgeTelemetry struct {
+	Mode                    string                                  `json:"mode"`
+	OperatingState          model.DeviceDiagnosisOperatingStateType `json:"operating_state"`
+	OperatingLabel          string                                  `json:"operating_label"`
+	PowerW                  float64                                 `json:"power_w"`
+	PhasePowersW            map[string]float64                      `json:"phase_powers_w"`
+	PhaseCurrentsA          map[string]float64                      `json:"phase_currents_a"`
+	PhaseVoltagesV          map[string]float64                      `json:"phase_voltages_v"`
+	TotalEnergyWh           float64                                 `json:"total_energy_wh"`
+	SessionEnergyWh         float64                                 `json:"session_energy_wh"`
+	CarConnected            bool                                    `json:"car_connected"`
+	CarCharging             bool                                    `json:"car_charging"`
+	HomeChargingActive      bool                                    `json:"home_charging_active"`
+	PublicChargerIgnored    bool                                    `json:"public_charger_ignored"`
+	SocPercent              *float64                                `json:"soc_percent"`
+	ElectricRangeKm         *int                                    `json:"electric_range_km"`
+	ChargingType            string                                  `json:"charging_type"`
+	ChargerConnectionStatus string                                  `json:"charger_connection_status"`
+	ChargingStatus          string                                  `json:"charging_status"`
+	LastVolvoPollAt         *time.Time                              `json:"last_volvo_poll_at"`
+	LastVolvoError          string                                  `json:"last_volvo_error"`
+	LastShellyPollAt        *time.Time                              `json:"last_shelly_poll_at"`
+	LastShellyError         string                                  `json:"last_shelly_error"`
+}
+
+type StatusSnapshot struct {
+	Service   ServiceMeta     `json:"service"`
+	Modules   ModulesStatus   `json:"modules"`
+	EEBUS     EEBUSStatus     `json:"eebus"`
+	Telemetry BridgeTelemetry `json:"telemetry"`
+}
+
+type AppState struct {
+	mu        sync.RWMutex
+	cfg       Config
+	startedAt time.Time
+
+	modules ModulesStatus
+	eebus   EEBUSStatus
+
+	volvoActive  bool
+	shellyActive bool
+
+	volvoState  VolvoState
+	shellyState ShellyState
+
+	hasSessionStart bool
+	sessionStartWh  float64
+	wasHomeCharging bool
+
+	telemetry BridgeTelemetry
+}
+
+func NewAppState(cfg Config) *AppState {
+	now := time.Now().UTC()
+	st := &AppState{
+		cfg:       cfg,
+		startedAt: now,
+		modules: ModulesStatus{
+			Phase1EEBUS: ModuleStatus{
+				Enabled:    true,
+				Configured: true,
+				Status:     "starting",
+				Detail:     "Initializing EEBUS virtual EVSE",
+			},
+			Phase2Volvo: ModuleStatus{
+				Enabled: cfg.EnableVolvo,
+				Status:  "disabled",
+				Detail:  "ENABLE_VOLVO=false",
+			},
+			Phase3Shelly: ModuleStatus{
+				Enabled: cfg.EnableShelly,
+				Status:  "disabled",
+				Detail:  "ENABLE_SHELLY=false",
+			},
+		},
+		eebus: EEBUSStatus{
+			Port:         cfg.EEBUSPort,
+			AutoAccept:   cfg.EEBUSAutoAccept,
+			PairingState: "waiting",
+			PairingLabel: "Waiting for Pairing",
+			UseCases:     []string{"EVSECC", "EVCC", "EVCEM", "EVSOC", "MPC"},
+		},
+	}
+	st.recomputeLocked()
+	return st
+}
+
+func (s *AppState) SetPhase1Status(status, detail string) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	s.modules.Phase1EEBUS.Status = status
+	s.modules.Phase1EEBUS.Detail = detail
+}
+
+func (s *AppState) SetPhase2Status(enabled, configured bool, status, detail string) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	s.modules.Phase2Volvo = ModuleStatus{
+		Enabled:    enabled,
+		Configured: configured,
+		Status:     status,
+		Detail:     detail,
+	}
+	s.volvoActive = enabled && configured && status == "running"
+	s.recomputeLocked()
+}
+
+func (s *AppState) SetPhase3Status(enabled, configured bool, status, detail string) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	s.modules.Phase3Shelly = ModuleStatus{
+		Enabled:    enabled,
+		Configured: configured,
+		Status:     status,
+		Detail:     detail,
+	}
+	s.shellyActive = enabled && configured && status == "running"
+	s.recomputeLocked()
+}
+
+func (s *AppState) SetEEBUSIdentity(ski, shipID string) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	s.eebus.SKI = ski
+	s.eebus.SKIFormatted = FormatSKI(ski)
+	s.eebus.ShipID = shipID
+}
+
+func (s *AppState) SetEEBUSPeers(pairingState, pairingLabel string, peers []PeerInfo) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	s.eebus.PairingState = pairingState
+	s.eebus.PairingLabel = pairingLabel
+	s.eebus.ConnectedPeers = peers
+}
+
+func (s *AppState) SetDiscoveredServices(services []DiscoveredService) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	s.eebus.DiscoveredServices = services
+}
+
+func (s *AppState) UpdateVolvo(st VolvoState) BridgeTelemetry {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+
+	if st.Available {
+		s.volvoState = st
+		s.modules.Phase2Volvo.Status = "running"
+		s.modules.Phase2Volvo.Detail = "Polling Volvo Energy API v2"
+	} else {
+		// Preserve last known vehicle values on transient API failure
+		s.volvoState.LastPollAt = st.LastPollAt
+		s.volvoState.LastError = st.LastError
+		if s.modules.Phase2Volvo.Status == "running" || s.modules.Phase2Volvo.Status == "starting" {
+			s.modules.Phase2Volvo.Status = "degraded"
+			s.modules.Phase2Volvo.Detail = st.LastError
+		}
+	}
+
+	return s.recomputeLocked()
+}
+
+func (s *AppState) UpdateShelly(st ShellyState) BridgeTelemetry {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+
+	if st.Available {
+		s.shellyState = st
+		s.modules.Phase3Shelly.Status = "running"
+		s.modules.Phase3Shelly.Detail = "Polling Shelly Pro 3EM RPC"
+	} else {
+		// Clear live power on meter failure, preserve energy counter & error metadata
+		s.shellyState.Available = false
+		s.shellyState.PowerW = 0
+		s.shellyState.PhasePowersW = map[string]float64{"a": 0, "b": 0, "c": 0}
+		s.shellyState.PhaseCurrentsA = map[string]float64{"a": 0, "b": 0, "c": 0}
+		s.shellyState.LastPollAt = st.LastPollAt
+		s.shellyState.LastError = st.LastError
+		if s.modules.Phase3Shelly.Status == "running" || s.modules.Phase3Shelly.Status == "starting" {
+			s.modules.Phase3Shelly.Status = "degraded"
+			s.modules.Phase3Shelly.Detail = st.LastError
+		}
+	}
+
+	return s.recomputeLocked()
+}
+
+func (s *AppState) CurrentTelemetry() BridgeTelemetry {
+	s.mu.RLock()
+	defer s.mu.RUnlock()
+	return cloneTelemetry(s.telemetry)
+}
+
+func (s *AppState) Snapshot() StatusSnapshot {
+	s.mu.RLock()
+	defer s.mu.RUnlock()
+
+	peers := make([]PeerInfo, len(s.eebus.ConnectedPeers))
+	copy(peers, s.eebus.ConnectedPeers)
+
+	services := make([]DiscoveredService, len(s.eebus.DiscoveredServices))
+	copy(services, s.eebus.DiscoveredServices)
+
+	useCases := make([]string, len(s.eebus.UseCases))
+	copy(useCases, s.eebus.UseCases)
+
+	eebusCopy := s.eebus
+	eebusCopy.ConnectedPeers = peers
+	eebusCopy.DiscoveredServices = services
+	eebusCopy.UseCases = useCases
+
+	return StatusSnapshot{
+		Service: ServiceMeta{
+			Name:          "CarVirtualCharger",
+			Version:       appVersion,
+			StartedAt:     s.startedAt,
+			UptimeSeconds: int64(time.Since(s.startedAt).Seconds()),
+		},
+		Modules:   s.modules,
+		EEBUS:     eebusCopy,
+		Telemetry: cloneTelemetry(s.telemetry),
+	}
+}
+
+func cloneTelemetry(t BridgeTelemetry) BridgeTelemetry {
+	out := t
+	out.PhasePowersW = copyFloatMap(t.PhasePowersW)
+	out.PhaseCurrentsA = copyFloatMap(t.PhaseCurrentsA)
+	out.PhaseVoltagesV = copyFloatMap(t.PhaseVoltagesV)
+	if t.SocPercent != nil {
+		v := *t.SocPercent
+		out.SocPercent = &v
+	}
+	if t.ElectricRangeKm != nil {
+		v := *t.ElectricRangeKm
+		out.ElectricRangeKm = &v
+	}
+	return out
+}
+
+func copyFloatMap(src map[string]float64) map[string]float64 {
+	dst := map[string]float64{"a": 0, "b": 0, "c": 0}
+	for k, v := range src {
+		dst[k] = v
+	}
+	return dst
+}
+
+func (s *AppState) recomputeLocked() BridgeTelemetry {
+	volvoEnabled := s.cfg.EnableVolvo && s.modules.Phase2Volvo.Configured
+	shellyEnabled := s.cfg.EnableShelly && s.modules.Phase3Shelly.Configured
+
+	t := BridgeTelemetry{
+		OperatingState: model.DeviceDiagnosisOperatingStateTypeStandby,
+		OperatingLabel: "Standby (Phase 1 Test Mode)",
+		PhasePowersW:   map[string]float64{"a": 0, "b": 0, "c": 0},
+		PhaseCurrentsA: map[string]float64{"a": 0, "b": 0, "c": 0},
+		PhaseVoltagesV: map[string]float64{"a": 0, "b": 0, "c": 0},
+	}
+
+	if volvoEnabled {
+		t.ChargerConnectionStatus = s.volvoState.ChargerConnectionStatus
+		t.ChargingStatus = s.volvoState.ChargingStatus
+		t.ChargingType = s.volvoState.ChargingType
+		if s.volvoState.BatteryChargeLevel != nil {
+			v := *s.volvoState.BatteryChargeLevel
+			t.SocPercent = &v
+		}
+		if s.volvoState.ElectricRangeKm != nil {
+			v := *s.volvoState.ElectricRangeKm
+			t.ElectricRangeKm = &v
+		}
+		t.LastVolvoPollAt = s.volvoState.LastPollAt
+		t.LastVolvoError = s.volvoState.LastError
+	}
+
+	if shellyEnabled {
+		t.TotalEnergyWh = s.shellyState.TotalEnergyWh
+		t.PhaseVoltagesV = copyFloatMap(s.shellyState.PhaseVoltagesV)
+		t.LastShellyPollAt = s.shellyState.LastPollAt
+		t.LastShellyError = s.shellyState.LastError
+	}
+
+	volvoPlugged := volvoEnabled && s.volvoState.Available && s.volvoState.ChargerConnectionStatus == "CONNECTED"
+	volvoCharging := volvoEnabled && s.volvoState.Available && s.volvoState.ChargingStatus == "CHARGING"
+	shellyActivePower := shellyEnabled && s.shellyState.Available && s.shellyState.PowerW > s.cfg.ShellyActiveThreshold
+
+	switch {
+	case !volvoEnabled && !shellyEnabled:
+		t.Mode = "phase1_test"
+		t.OperatingState = model.DeviceDiagnosisOperatingStateTypeStandby
+		t.OperatingLabel = "Standby (Phase 1 Test Mode)"
+
+	case !volvoEnabled && shellyEnabled:
+		t.Mode = "shelly_only"
+		if shellyActivePower {
+			t.HomeChargingActive = true
+			t.CarConnected = true
+			t.CarCharging = true
+			t.OperatingState = model.DeviceDiagnosisOperatingStateTypeNormalOperation
+			t.OperatingLabel = "Charging (Shelly Meter)"
+			t.PowerW = s.shellyState.PowerW
+			t.PhasePowersW = copyFloatMap(s.shellyState.PhasePowersW)
+			t.PhaseCurrentsA = copyFloatMap(s.shellyState.PhaseCurrentsA)
+		} else {
+			t.OperatingState = model.DeviceDiagnosisOperatingStateTypeStandby
+			t.OperatingLabel = "Standby"
+		}
+
+	case volvoEnabled && !shellyEnabled:
+		t.Mode = "volvo_only"
+		t.CarConnected = volvoPlugged
+		t.CarCharging = volvoCharging
+		t.HomeChargingActive = volvoCharging
+		if volvoCharging {
+			t.OperatingState = model.DeviceDiagnosisOperatingStateTypeNormalOperation
+			t.OperatingLabel = "Charging (Volvo API)"
+		} else if volvoPlugged {
+			t.OperatingState = model.DeviceDiagnosisOperatingStateTypeStandby
+			t.OperatingLabel = "Standby (Car Plugged)"
+		} else {
+			t.OperatingState = model.DeviceDiagnosisOperatingStateTypeStandby
+			t.OperatingLabel = "Standby"
+		}
+
+	case volvoEnabled && shellyEnabled:
+		t.Mode = "volvo_and_shelly"
+		if shellyActivePower {
+			t.HomeChargingActive = true
+			t.CarConnected = true
+			t.CarCharging = true
+			t.OperatingState = model.DeviceDiagnosisOperatingStateTypeNormalOperation
+			t.OperatingLabel = "Charging (Home)"
+			t.PowerW = s.shellyState.PowerW
+			t.PhasePowersW = copyFloatMap(s.shellyState.PhasePowersW)
+			t.PhaseCurrentsA = copyFloatMap(s.shellyState.PhaseCurrentsA)
+		} else if volvoCharging || s.volvoState.ChargingType == "DC" {
+			t.PublicChargerIgnored = true
+			t.HomeChargingActive = false
+			t.CarConnected = false
+			t.CarCharging = false
+			t.OperatingState = model.DeviceDiagnosisOperatingStateTypeStandby
+			t.OperatingLabel = "Standby (Public Charger Ignored)"
+		} else if volvoPlugged {
+			t.CarConnected = true
+			t.OperatingState = model.DeviceDiagnosisOperatingStateTypeStandby
+			t.OperatingLabel = "Standby (Plugged at Home)"
+		} else {
+			t.OperatingState = model.DeviceDiagnosisOperatingStateTypeStandby
+			t.OperatingLabel = "Standby"
+		}
+	}
+
+	if shellyEnabled && s.shellyState.Available {
+		if t.HomeChargingActive && !s.wasHomeCharging {
+			s.hasSessionStart = true
+			s.sessionStartWh = s.shellyState.TotalEnergyWh
+		}
+		if s.hasSessionStart {
+			delta := s.shellyState.TotalEnergyWh - s.sessionStartWh
+			if delta > 0 {
+				t.SessionEnergyWh = delta
+			}
+		}
+	}
+	s.wasHomeCharging = t.HomeChargingActive
+
+	s.telemetry = t
+	return cloneTelemetry(t)
+}
+
+func main() {
+	cfg, err := LoadConfig()
+	if err != nil {
+		_, _ = fmt.Fprintf(os.Stderr, "Configuration error: %v\n", err)
+		os.Exit(1)
+	}
+
+	logger := NewRingLogger(cfg.LogLevel)
+	logger.Infof("core", "Starting CarVirtualCharger v%s (DATA_DIR=%s)", appVersion, cfg.DataDir)
+
+	state := NewAppState(cfg)
+
+	bridge, err := NewEEBUSBridge(cfg, logger, state)
+	if err != nil {
+		logger.Errorf("eebus", "Failed to initialize EEBUS bridge: %v", err)
+		os.Exit(1)
+	}
+	state.SetEEBUSIdentity(bridge.SKI(), bridge.ShipID())
+
+	if err := bridge.Start(); err != nil {
+		logger.Errorf("eebus", "Failed to start EEBUS bridge: %v", err)
+		os.Exit(1)
+	}
+	state.SetPhase1Status("running", fmt.Sprintf("EEBUS active on port %d", cfg.EEBUSPort))
+
+	webServer, err := NewWebServer(cfg, logger, state)
+	if err != nil {
+		logger.Errorf("web", "Failed to initialize web server: %v", err)
+		bridge.Shutdown()
+		os.Exit(1)
+	}
+	if err := webServer.Start(); err != nil {
+		logger.Errorf("web", "Failed to start web server: %v", err)
+		bridge.Shutdown()
+		os.Exit(1)
+	}
+
+	ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
+	defer stop()
+
+	var wg sync.WaitGroup
+	var applyMu sync.Mutex
+	pushTelemetry := func(t BridgeTelemetry) {
+		applyMu.Lock()
+		defer applyMu.Unlock()
+		if err := bridge.ApplyTelemetry(t); err != nil {
+			logger.Warnf("eebus", "Failed to push telemetry to SPINE model: %v", err)
+		}
+	}
+
+	// Phase 2: Optional Volvo Energy API v2
+	if volvoOK, volvoReason := cfg.VolvoConfigured(); !cfg.EnableVolvo {
+		logger.Infof("volvo", "Phase 2 Volvo module disabled (ENABLE_VOLVO=false)")
+		state.SetPhase2Status(false, false, "disabled", volvoReason)
+	} else if !volvoOK {
+		logger.Warnf("volvo", "Phase 2 Volvo module enabled but unconfigured (%s); degrading gracefully", volvoReason)
+		state.SetPhase2Status(true, false, "unconfigured", volvoReason)
+	} else {
+		volvoPoller, err := NewVolvoPoller(cfg, logger, nil)
+		if err != nil {
+			logger.Errorf("volvo", "Failed to initialize Volvo poller: %v", err)
+			state.SetPhase2Status(true, true, "error", err.Error())
+		} else {
+			state.SetPhase2Status(true, true, "starting", "Starting Volvo poller")
+			wg.Add(1)
+			go func() {
+				defer wg.Done()
+				volvoPoller.Run(ctx, func(st VolvoState) {
+					t := state.UpdateVolvo(st)
+					pushTelemetry(t)
+				})
+			}()
+		}
+	}
+
+	// Phase 3: Optional Shelly Pro 3EM
+	if shellyOK, shellyReason := cfg.ShellyConfigured(); !cfg.EnableShelly {
+		logger.Infof("shelly", "Phase 3 Shelly module disabled (ENABLE_SHELLY=false)")
+		state.SetPhase3Status(false, false, "disabled", shellyReason)
+	} else if !shellyOK {
+		logger.Warnf("shelly", "Phase 3 Shelly module enabled but unconfigured (%s); degrading gracefully", shellyReason)
+		state.SetPhase3Status(true, false, "unconfigured", shellyReason)
+	} else {
+		shellyPoller := NewShellyPoller(cfg, logger, nil)
+		state.SetPhase3Status(true, true, "starting", "Starting Shelly poller")
+		wg.Add(1)
+		go func() {
+			defer wg.Done()
+			shellyPoller.Run(ctx, func(st ShellyState) {
+				t := state.UpdateShelly(st)
+				pushTelemetry(t)
+			})
+		}()
+	}
+
+	// Push initial state immediately (Phase 1 test mode -> Standby / 0W)
+	pushTelemetry(state.CurrentTelemetry())
+
+	<-ctx.Done()
+	logger.Infof("core", "Shutdown signal received; stopping services cleanly")
+
+	shutdownCtx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+	defer cancel()
+
+	if err := webServer.Shutdown(shutdownCtx); err != nil {
+		logger.Warnf("web", "Web server shutdown error: %v", err)
+	}
+
+	wg.Wait()
+	bridge.Shutdown()
+	logger.Infof("core", "CarVirtualCharger exited cleanly")
+}
