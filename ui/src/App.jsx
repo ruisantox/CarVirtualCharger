@@ -360,6 +360,118 @@ export default function App() {
     setLogs([]);
   };
 
+  const sessionYears = useMemo(() => {
+    const years = new Set();
+    for (const sess of sessions) {
+      const d = new Date(sess.started_at);
+      if (!Number.isNaN(d.getTime())) years.add(d.getFullYear());
+    }
+    return Array.from(years).sort((a, b) => b - a);
+  }, [sessions]);
+
+  const filteredSessions = useMemo(() => {
+    return sessions.filter((sess) => {
+      const home = isHomeSession(sess);
+      if (sessionLocFilter === 'home' && !home) return false;
+      if (sessionLocFilter === 'away' && home) return false;
+      const d = new Date(sess.started_at);
+      if (!Number.isNaN(d.getTime())) {
+        if (sessionYearFilter !== 'ALL' && String(d.getFullYear()) !== sessionYearFilter) {
+          return false;
+        }
+        if (sessionMonthFilter !== 'ALL' && String(d.getMonth() + 1) !== sessionMonthFilter) {
+          return false;
+        }
+      }
+      return true;
+    });
+  }, [sessions, sessionLocFilter, sessionYearFilter, sessionMonthFilter]);
+
+  const sessionSummary = useMemo(() => {
+    let totalWh = 0;
+    let homeWh = 0;
+    let awayWh = 0;
+    let homeCount = 0;
+    let awayCount = 0;
+    let totalDurationSec = 0;
+    for (const sess of filteredSessions) {
+      const wh = Number(sess.energy_wh) || 0;
+      totalWh += wh;
+      totalDurationSec += Number(sess.duration_seconds) || 0;
+      if (isHomeSession(sess)) {
+        homeWh += wh;
+        homeCount += 1;
+      } else {
+        awayWh += wh;
+        awayCount += 1;
+      }
+    }
+    const homeSharePct = totalWh > 0 ? Math.round((homeWh / totalWh) * 100) : 0;
+    const avgPowerW =
+      totalDurationSec > 0 && totalWh > 0 ? totalWh / (totalDurationSec / 3600) : 0;
+    return {
+      count: filteredSessions.length,
+      homeCount,
+      awayCount,
+      totalKWh: totalWh / 1000,
+      homeKWh: homeWh / 1000,
+      awayKWh: awayWh / 1000,
+      homeSharePct,
+      totalDurationSec,
+      avgPowerW,
+    };
+  }, [filteredSessions]);
+
+  const groupedSessions = useMemo(() => {
+    const map = new Map();
+    for (const sess of filteredSessions) {
+      const d = new Date(sess.started_at);
+      const valid = !Number.isNaN(d.getTime());
+      const key = valid
+        ? `${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, '0')}`
+        : 'unknown';
+      const label = valid ? formatMonthLabel(d.getFullYear(), d.getMonth()) : 'Unknown Date';
+      if (!map.has(key)) {
+        map.set(key, { key, label, items: [], totalWh: 0, homeWh: 0, awayWh: 0 });
+      }
+      const group = map.get(key);
+      const wh = Number(sess.energy_wh) || 0;
+      group.items.push(sess);
+      group.totalWh += wh;
+      if (isHomeSession(sess)) group.homeWh += wh;
+      else group.awayWh += wh;
+    }
+    return Array.from(map.values()).sort((a, b) => b.key.localeCompare(a.key));
+  }, [filteredSessions]);
+
+  const csvExportUrl = useMemo(() => {
+    const params = new URLSearchParams();
+    params.set('format', 'csv');
+    if (sessionLocFilter !== 'all') params.set('location', sessionLocFilter);
+    if (sessionYearFilter !== 'ALL') params.set('year', sessionYearFilter);
+    if (sessionMonthFilter !== 'ALL') params.set('month', sessionMonthFilter);
+    return `./api/sessions?${params.toString()}`;
+  }, [sessionLocFilter, sessionYearFilter, sessionMonthFilter]);
+
+  const handleDeleteSession = async (id) => {
+    if (!id || sessionDeleteBusy) return;
+    setSessionDeleteBusy(true);
+    setSessionActionError('');
+    try {
+      const res = await fetch(`./api/sessions/${encodeURIComponent(id)}`, { method: 'DELETE' });
+      const data = await res.json().catch(() => ({}));
+      if (!res.ok) {
+        throw new Error(data.error || `HTTP ${res.status}`);
+      }
+      setSessions((prev) => prev.filter((s) => s.id !== id));
+      setSelectedSession(null);
+    } catch (err) {
+      setSessionActionError(err instanceof Error ? err.message : 'Failed to delete session');
+    } finally {
+      setSessionDeleteBusy(false);
+    }
+  };
+
   const handleSetCharge = async (nextActive) => {
     setChargeBusy(true);
     setChargeError('');
@@ -1296,52 +1408,81 @@ export default function App() {
           <section className="panel sessions-panel" aria-label="Charging Sessions">
             <div className="log-toolbar">
               <div className="log-toolbar-left">
-                <span className="log-toolbar-title">Charging Sessions</span>
+                <span className="log-toolbar-title">Recent Charging Sessions</span>
                 <span className="status-badge badge-muted">
                   <span className="dot" />
                   <span>{sessions.length} stored</span>
                 </span>
               </div>
+              <button
+                type="button"
+                id="view-all-sessions-button"
+                className="btn btn-sm"
+                onClick={() => switchTab('sessions')}
+              >
+                View All Sessions →
+              </button>
             </div>
             {sessions.length === 0 ? (
               <div className="sessions-empty">
-                No charging sessions recorded yet. Press <strong>Charge</strong> when plugged in at
-                home to record a session.
+                No charging sessions recorded yet. Home and away charging sessions are saved
+                automatically to <code>/data/sessions.json</code>.
               </div>
             ) : (
               <div className="sessions-table-wrap">
-                <table className="data-table">
+                <table className="data-table sessions-table">
                   <thead>
                     <tr>
                       <th>Started</th>
-                      <th>Status</th>
-                      <th>Source</th>
-                      <th>Duration</th>
-                      <th>SoC</th>
-                      <th>Peak</th>
-                      <th>Energy</th>
+                      <th>Location</th>
+                      <th className="num">Energy</th>
+                      <th className="num">Duration</th>
+                      <th className="num">SoC</th>
+                      <th className="num">Avg / Peak</th>
                     </tr>
                   </thead>
                   <tbody>
-                    {sessions.slice(0, 12).map((sess) => (
-                      <tr key={sess.id}>
-                        <td className="mono">{new Date(sess.started_at).toLocaleString()}</td>
-                        <td>{sess.active ? 'Active' : 'Completed'}</td>
-                        <td className="mono">{sess.source || '—'}</td>
-                        <td className="mono">{formatUptime(sess.duration_seconds)}</td>
-                        <td className="mono">
-                          {typeof sess.start_soc_percent === 'number'
-                            ? `${Math.round(sess.start_soc_percent)}% → ${
-                                typeof sess.end_soc_percent === 'number'
-                                  ? `${Math.round(sess.end_soc_percent)}%`
-                                  : '—'
-                              }`
-                            : '—'}
-                        </td>
-                        <td className="mono">{Math.round(sess.peak_power_w || 0)} W</td>
-                        <td className="mono">{((sess.energy_wh || 0) / 1000).toFixed(2)} kWh</td>
-                      </tr>
-                    ))}
+                    {sessions.slice(0, 5).map((sess) => {
+                      const home = isHomeSession(sess);
+                      return (
+                        <tr
+                          key={sess.id}
+                          className="session-row"
+                          onClick={() => {
+                            setSessionActionError('');
+                            setSelectedSession(sess);
+                          }}
+                        >
+                          <td className="mono">{new Date(sess.started_at).toLocaleString()}</td>
+                          <td>
+                            <span className={`status-badge ${home ? 'badge-ok' : 'badge-warn'}`}>
+                              <span className="dot" />
+                              <span>
+                                {home ? 'Home' : 'Away'}
+                                {sess.active ? ' · Live' : ''}
+                              </span>
+                            </span>
+                          </td>
+                          <td className="mono num">
+                            {((sess.energy_wh || 0) / 1000).toFixed(2)} kWh
+                          </td>
+                          <td className="mono num">{formatDuration(sess.duration_seconds)}</td>
+                          <td className="mono num">
+                            {typeof sess.start_soc_percent === 'number'
+                              ? `${Math.round(sess.start_soc_percent)}% → ${
+                                  typeof sess.end_soc_percent === 'number'
+                                    ? `${Math.round(sess.end_soc_percent)}%`
+                                    : '—'
+                                }`
+                              : '—'}
+                          </td>
+                          <td className="mono num">
+                            {formatPower(sess.avg_power_w || 0)} /{' '}
+                            {formatPower(sess.peak_power_w || 0)}
+                          </td>
+                        </tr>
+                      );
+                    })}
                   </tbody>
                 </table>
               </div>
