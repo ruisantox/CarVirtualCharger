@@ -18,16 +18,21 @@ import (
 var embeddedUIFS embed.FS
 
 type WebServer struct {
-	cfg      Config
-	logger   *RingLogger
-	state    *AppState
-	server   *http.Server
-	uiRoot   fs.FS
-	pairFunc func(ski, name string) error
+	cfg        Config
+	logger     *RingLogger
+	state      *AppState
+	server     *http.Server
+	uiRoot     fs.FS
+	pairFunc   func(ski, name string) error
+	chargeFunc func(active bool) BridgeTelemetry
 }
 
 func (ws *WebServer) SetPairHandler(fn func(ski, name string) error) {
 	ws.pairFunc = fn
+}
+
+func (ws *WebServer) SetChargeHandler(fn func(active bool) BridgeTelemetry) {
+	ws.chargeFunc = fn
 }
 
 func NewWebServer(cfg Config, logger *RingLogger, state *AppState) (*WebServer, error) {
@@ -49,6 +54,7 @@ func NewWebServer(cfg Config, logger *RingLogger, state *AppState) (*WebServer, 
 	mux.HandleFunc("GET /api/logs", ws.handleLogs)
 	mux.HandleFunc("GET /api/logs/stream", ws.handleLogsStream)
 	mux.HandleFunc("POST /api/eebus/pair", ws.handlePair)
+	mux.HandleFunc("POST /api/charge", ws.handleCharge)
 	mux.Handle("/", ws.handleStatic())
 
 	ws.server = &http.Server{
@@ -126,6 +132,27 @@ func (ws *WebServer) handlePair(w http.ResponseWriter, r *http.Request) {
 	writeJSON(w, http.StatusOK, map[string]string{
 		"status": "pairing_initiated",
 		"ski":    normalizedSKI,
+	})
+}
+
+func (ws *WebServer) handleCharge(w http.ResponseWriter, r *http.Request) {
+	if ws.chargeFunc == nil {
+		writeJSON(w, http.StatusServiceUnavailable, map[string]string{"error": "charge handler unavailable"})
+		return
+	}
+
+	var req struct {
+		Active bool `json:"active"`
+	}
+	if err := json.NewDecoder(http.MaxBytesReader(w, r.Body, 1024)).Decode(&req); err != nil {
+		writeJSON(w, http.StatusBadRequest, map[string]string{"error": "invalid JSON body"})
+		return
+	}
+
+	t := ws.chargeFunc(req.Active)
+	writeJSON(w, http.StatusOK, map[string]any{
+		"manual_home_charge": t.ManualHomeCharge,
+		"telemetry":          t,
 	})
 }
 

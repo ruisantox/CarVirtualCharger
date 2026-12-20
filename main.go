@@ -12,7 +12,7 @@ import (
 	"github.com/enbility/spine-go/model"
 )
 
-const appVersion = "1.1.0"
+const appVersion = "1.2.0"
 
 type ServiceMeta struct {
 	Name          string    `json:"name"`
@@ -66,6 +66,7 @@ type BridgeTelemetry struct {
 	CarConnected            bool                                    `json:"car_connected"`
 	CarCharging             bool                                    `json:"car_charging"`
 	HomeChargingActive      bool                                    `json:"home_charging_active"`
+	ManualHomeCharge        bool                                    `json:"manual_home_charge"`
 	PublicChargerIgnored    bool                                    `json:"public_charger_ignored"`
 	SocPercent              *float64                                `json:"soc_percent"`
 	ElectricRangeKm         *int                                    `json:"electric_range_km"`
@@ -99,9 +100,10 @@ type AppState struct {
 	volvoState  VolvoState
 	shellyState ShellyState
 
-	hasSessionStart bool
-	sessionStartWh  float64
-	wasHomeCharging bool
+	hasSessionStart  bool
+	sessionStartWh   float64
+	wasHomeCharging  bool
+	manualHomeCharge bool
 
 	telemetry BridgeTelemetry
 }
@@ -253,6 +255,13 @@ func (s *AppState) UpdateShelly(st ShellyState) BridgeTelemetry {
 		}
 	}
 
+	return s.recomputeLocked()
+}
+
+func (s *AppState) SetManualHomeCharge(active bool) BridgeTelemetry {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	s.manualHomeCharge = active
 	return s.recomputeLocked()
 }
 
@@ -422,6 +431,16 @@ func (s *AppState) recomputeLocked() BridgeTelemetry {
 		}
 	}
 
+	if s.manualHomeCharge && !shellyActivePower {
+		t.HomeChargingActive = true
+		t.CarConnected = true
+		t.CarCharging = true
+		t.PublicChargerIgnored = false
+		t.OperatingState = model.DeviceDiagnosisOperatingStateTypeNormalOperation
+		t.OperatingLabel = "Charging (Home Session)"
+	}
+	t.ManualHomeCharge = s.manualHomeCharge
+
 	if shellyEnabled && s.shellyState.Available {
 		if t.HomeChargingActive && !s.wasHomeCharging {
 			s.hasSessionStart = true
@@ -465,6 +484,15 @@ func main() {
 	}
 	state.SetPhase1Status("running", fmt.Sprintf("EEBUS active on port %d", cfg.EEBUSPort))
 
+	var applyMu sync.Mutex
+	pushTelemetry := func(t BridgeTelemetry) {
+		applyMu.Lock()
+		defer applyMu.Unlock()
+		if err := bridge.ApplyTelemetry(t); err != nil {
+			logger.Warnf("eebus", "Failed to push telemetry to SPINE model: %v", err)
+		}
+	}
+
 	webServer, err := NewWebServer(cfg, logger, state)
 	if err != nil {
 		logger.Errorf("web", "Failed to initialize web server: %v", err)
@@ -472,6 +500,12 @@ func main() {
 		os.Exit(1)
 	}
 	webServer.SetPairHandler(bridge.PairRemoteService)
+	webServer.SetChargeHandler(func(active bool) BridgeTelemetry {
+		t := state.SetManualHomeCharge(active)
+		pushTelemetry(t)
+		logger.Infof("core", "Manual home charging session set to %v", active)
+		return t
+	})
 	if err := webServer.Start(); err != nil {
 		logger.Errorf("web", "Failed to start web server: %v", err)
 		bridge.Shutdown()
@@ -482,14 +516,6 @@ func main() {
 	defer stop()
 
 	var wg sync.WaitGroup
-	var applyMu sync.Mutex
-	pushTelemetry := func(t BridgeTelemetry) {
-		applyMu.Lock()
-		defer applyMu.Unlock()
-		if err := bridge.ApplyTelemetry(t); err != nil {
-			logger.Warnf("eebus", "Failed to push telemetry to SPINE model: %v", err)
-		}
-	}
 
 	// Phase 2: Optional Volvo Energy API v2
 	if volvoOK, volvoReason := cfg.VolvoConfigured(); !cfg.EnableVolvo {

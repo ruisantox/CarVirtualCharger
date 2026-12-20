@@ -60,6 +60,8 @@ export default function App() {
   const [copiedName, setCopiedName] = useState(false);
   const [pairingBusySki, setPairingBusySki] = useState('');
   const [pairFeedback, setPairFeedback] = useState(null);
+  const [chargeBusy, setChargeBusy] = useState(false);
+  const [chargeError, setChargeError] = useState('');
   const [activeTab, setActiveTab] = useState(() =>
     window.location.hash === '#guide' ? 'guide' : 'dashboard'
   );
@@ -251,6 +253,32 @@ export default function App() {
     setLogs([]);
   };
 
+  const handleToggleCharge = async () => {
+    const nextActive = !Boolean(status?.telemetry?.manual_home_charge);
+    setChargeBusy(true);
+    setChargeError('');
+    try {
+      const res = await fetch('./api/charge', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ active: nextActive }),
+      });
+      const payload = await res.json().catch(() => ({}));
+      if (!res.ok) {
+        throw new Error(payload.error || `HTTP ${res.status}`);
+      }
+      setStatus((prev) =>
+        prev && payload.telemetry
+          ? { ...prev, telemetry: payload.telemetry }
+          : prev
+      );
+    } catch (err) {
+      setChargeError(err instanceof Error ? err.message : 'Failed to toggle home charge');
+    } finally {
+      setChargeBusy(false);
+    }
+  };
+
   const eebus = status?.eebus || {};
   const telemetry = status?.telemetry || {};
   const modules = status?.modules || {};
@@ -265,7 +293,6 @@ export default function App() {
 
   const phase1 = modules.phase1_eebus;
   const phase2 = modules.phase2_volvo;
-  const phase3 = modules.phase3_shelly;
 
   const totalEnergyKWh = ((telemetry.total_energy_wh || 0) / 1000).toFixed(2);
   const sessionEnergyKWh = ((telemetry.session_energy_wh || 0) / 1000).toFixed(2);
@@ -302,11 +329,7 @@ export default function App() {
           </div>
           <div className={`phase-chip ${phaseChipClass(phase2)}`} title={phase2?.detail || ''}>
             <span className="dot" />
-            <span>P2 Volvo: {phase2?.status || 'disabled'}</span>
-          </div>
-          <div className={`phase-chip ${phaseChipClass(phase3)}`} title={phase3?.detail || ''}>
-            <span className="dot" />
-            <span>P3 Shelly: {phase3?.status || 'disabled'}</span>
+            <span>P2 Car (Volvo): {phase2?.status || 'disabled'}</span>
           </div>
         </div>
       </header>
@@ -487,6 +510,45 @@ export default function App() {
             )}
           </section>
 
+          <section className="panel charge-control-bar" aria-label="Home Charging Control">
+            <div className="charge-control-info">
+              <div className="section-label">Home Charging Session</div>
+              <div className="charge-control-title-row">
+                <strong>
+                  {telemetry.manual_home_charge
+                    ? 'Home Charging Active'
+                    : 'Not Charging at Home'}
+                </strong>
+                <span
+                  className={`status-badge ${
+                    telemetry.manual_home_charge ? 'badge-ok' : 'badge-muted'
+                  }`}
+                >
+                  <span className="dot" />
+                  <span>{telemetry.manual_home_charge ? 'At Home' : 'Standby'}</span>
+                </span>
+              </div>
+              <p className="charge-control-desc">
+                Plug in the car, start charging, then press <strong>Charge</strong> to mark this as
+                a home charging session for Victron GX.
+              </p>
+              {chargeError && <span className="poll-error">{chargeError}</span>}
+            </div>
+            <button
+              type="button"
+              id="charge-session-button"
+              className={`btn btn-charge ${telemetry.manual_home_charge ? 'btn-charge-active' : ''}`}
+              onClick={handleToggleCharge}
+              disabled={chargeBusy}
+            >
+              {chargeBusy
+                ? 'Updating…'
+                : telemetry.manual_home_charge
+                  ? 'Stop Charge Session'
+                  : 'Charge'}
+            </button>
+          </section>
+
           <section className="telemetry-grid" aria-label="Live Telemetry">
             <article className="panel metric-card">
               <div className="metric-header">
@@ -530,10 +592,6 @@ export default function App() {
               </div>
               <div className="metric-sub">
                 <span>Session: {sessionEnergyKWh} kWh</span>
-                <span>Shelly poll: {formatTime(telemetry.last_shelly_poll_at)}</span>
-                {telemetry.last_shelly_error && (
-                  <span className="poll-error">{telemetry.last_shelly_error}</span>
-                )}
               </div>
             </article>
 
@@ -558,10 +616,10 @@ export default function App() {
               </div>
               <div className="metric-sub">
                 <span>
-                  Volvo state: {telemetry.charger_connection_status || 'N/A'} /{' '}
+                  Car state (Volvo): {telemetry.charger_connection_status || 'N/A'} /{' '}
                   {telemetry.charging_status || 'N/A'}
                 </span>
-                <span>Volvo poll: {formatTime(telemetry.last_volvo_poll_at)}</span>
+                <span>Car poll: {formatTime(telemetry.last_volvo_poll_at)}</span>
                 {telemetry.last_volvo_error && (
                   <span className="poll-error">{telemetry.last_volvo_error}</span>
                 )}
@@ -570,7 +628,7 @@ export default function App() {
 
             <article className="panel metric-card">
               <div className="metric-header">
-                <span className="metric-title">Volvo Battery SoC</span>
+                <span className="metric-title">Car Battery SoC</span>
                 <span className={`status-badge ${hasSoc ? 'badge-ok' : 'badge-muted'}`}>
                   <span className="dot" />
                   <span>{hasSoc ? 'Live' : 'No Data'}</span>
@@ -591,8 +649,8 @@ export default function App() {
                   {typeof telemetry.electric_range_km === 'number'
                     ? `Est. range: ${telemetry.electric_range_km} km`
                     : phase2?.enabled
-                      ? 'Awaiting Volvo state'
-                      : 'Volvo module disabled'}
+                      ? 'Awaiting car state'
+                      : 'Car module disabled (Volvo)'}
                 </span>
               </div>
             </article>
@@ -633,8 +691,7 @@ export default function App() {
                   <option value="ALL">All Modules</option>
                   <option value="core">core</option>
                   <option value="eebus">eebus</option>
-                  <option value="volvo">volvo</option>
-                  <option value="shelly">shelly</option>
+                  <option value="volvo">car (volvo)</option>
                   <option value="web">web</option>
                 </select>
 
@@ -814,22 +871,22 @@ export default function App() {
 
           <section className="panel guide-card">
             <div className="section-label">Architecture Overview</div>
-            <h2>How PowerFlowCharger Works (3-Phase Pipeline)</h2>
-            <div className="flow-diagram" role="img" aria-label="Telemetry pipeline from Volvo and Shelly through fusion filter and EEBUS bridge to Victron GX">
+            <h2>How PowerFlowCharger Works</h2>
+            <div className="flow-diagram" role="img" aria-label="Telemetry pipeline from Car API and manual Charge button through EEBUS bridge to Victron GX">
               <div className="flow-stack">
                 <div className="flow-node">
-                  <div className="flow-node-title">Phase 2 · Volvo API v2</div>
+                  <div className="flow-node-title">Phase 2 · Car API (Volvo)</div>
                   <div className="flow-node-sub">60s poll · Plugged, Status, SoC %</div>
                 </div>
                 <div className="flow-node">
-                  <div className="flow-node-title">Phase 3 · Shelly Pro 3EM</div>
-                  <div className="flow-node-sub">10s RPC · Live W, A, V, Wh</div>
+                  <div className="flow-node-title">Home Charge Button</div>
+                  <div className="flow-node-sub">Manual at-home session toggle</div>
                 </div>
               </div>
               <div className="flow-arrow" aria-hidden="true">→</div>
               <div className="flow-node flow-node-accent">
-                <div className="flow-node-title">Fusion &amp; &gt;50 W Filter</div>
-                <div className="flow-node-sub">Home charging detection</div>
+                <div className="flow-node-title">Home Session State</div>
+                <div className="flow-node-sub">Marks charging at home</div>
               </div>
               <div className="flow-arrow" aria-hidden="true">→</div>
               <div className="flow-node">
@@ -851,26 +908,26 @@ export default function App() {
                   SKI never changes across restarts. Announces an <code>EVSE</code> entity (
                   <code>[1]</code>: <code>EVSECC</code>, <code>MPC</code>) and an <code>EV</code>{' '}
                   entity (<code>[1,1]</code>: <code>EVCC</code>, <code>EVCEM</code>,{' '}
-                  <code>EVSOC</code>). When Volvo and Shelly are disabled, it cleanly reports{' '}
+                  <code>EVSOC</code>). When no car module is enabled, it cleanly reports{' '}
                   <strong>Standby / 0 W</strong> so pairing can be verified immediately.
                 </p>
               </article>
               <article className="guide-subcard">
-                <div className="guide-subcard-title">Phase 2 · Volvo Energy API v2 (Optional)</div>
+                <div className="guide-subcard-title">Phase 2 · Car API — Volvo (Optional)</div>
                 <p>
-                  Polls <code>/energy/v2/vehicles/&#123;VIN&#125;/state</code> every 60 seconds for{' '}
+                  Currently implemented for <strong>Volvo Energy API v2</strong>. Polls{' '}
+                  <code>/energy/v2/vehicles/&#123;VIN&#125;/state</code> every 60 seconds for{' '}
                   <code>chargerConnectionStatus</code>, <code>chargingStatus</code>,{' '}
                   <code>chargingType</code>, battery SoC %, and range. Rotated OAuth2 refresh tokens
                   are saved atomically to <code>/data/volvo_token.json</code>.
                 </p>
               </article>
               <article className="guide-subcard">
-                <div className="guide-subcard-title">Phase 3 · Shelly Pro 3EM RPC (Optional)</div>
+                <div className="guide-subcard-title">Home Charging Session Button</div>
                 <p>
-                  Polls <code>http://&lt;SHELLY_IP&gt;/rpc/Shelly.GetStatus</code> every 10 seconds
-                  for real-time power (W), currents (A), voltages (V), and cumulative Wh. Supports
-                  both 3-phase (<code>em:0</code> / <code>emdata:0</code>) and single-phase profiles
-                  (<code>em1:0</code> / <code>em1data:0</code>).
+                  Plug in your car, start charging, and press <strong>Charge</strong> on the
+                  Dashboard to start a home charging session. Press{' '}
+                  <strong>Stop Charge Session</strong> when finished to return to Standby.
                 </p>
               </article>
             </div>
@@ -878,21 +935,17 @@ export default function App() {
 
           <section className="guide-two-col">
             <article className="panel guide-card">
-              <div className="section-label">Accuracy Safeguard</div>
-              <h2>Why Public Chargers Are Ignored (&gt; 50 W Rule)</h2>
+              <div className="section-label">Home Detection</div>
+              <h2>Knowing When You Are Charging at Home</h2>
               <p>
-                Volvo&apos;s cloud API reports charging status anywhere your car is plugged in — not
-                just at home. When both Phase 2 (Volvo) and Phase 3 (Shelly) are enabled, the bridge
-                only marks active <strong>home charging</strong> when the local Shelly meter
-                measures more than <code>50 W</code> (configurable via{' '}
-                <code>SHELLY_ACTIVE_THRESHOLD_W</code>).
+                Cloud car APIs report charging status wherever your car is plugged in — including
+                public chargers away from home. Use the <strong>Charge</strong> button on the
+                Dashboard to explicitly mark a session as charging at home.
               </p>
               <div className="rule-example">
-                <strong>Example:</strong> You plug into a public DC fast charger on the highway.
-                Volvo reports <code>CHARGING (DC)</code> while your home Shelly reads{' '}
-                <code>4 W</code> (≤ 50 W). PowerFlowCharger reports{' '}
-                <strong>Standby / 0 W</strong> to Victron GX so your home ESS and VRM consumption
-                graphs stay accurate.
+                <strong>Workflow:</strong> Plug in at home → start charging → press{' '}
+                <strong>Charge</strong>. PowerFlowCharger reports an active home charging session
+                to Victron GX. When finished, press <strong>Stop Charge Session</strong>.
               </div>
             </article>
 

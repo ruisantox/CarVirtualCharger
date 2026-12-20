@@ -501,6 +501,9 @@ func TestWebServerEndpointsAndSSE(t *testing.T) {
 		pairedName = name
 		return nil
 	})
+	ws.SetChargeHandler(func(active bool) BridgeTelemetry {
+		return state.SetManualHomeCharge(active)
+	})
 	if err := ws.Start(); err != nil {
 		t.Fatalf("WebServer Start failed: %v", err)
 	}
@@ -610,6 +613,24 @@ func TestWebServerEndpointsAndSSE(t *testing.T) {
 	}
 	if pairedSKI != "7ef3fd1ae627c3ea" || pairedName != "VictronEnergy-Test" {
 		t.Fatalf("unexpected pair handler args: ski=%q name=%q", pairedSKI, pairedName)
+	}
+
+	// 7. POST /api/charge
+	chargeResp, err := http.Post(baseURL+"/api/charge", "application/json", strings.NewReader(`{"active":true}`))
+	if err != nil {
+		t.Fatalf("POST /api/charge failed: %v", err)
+	}
+	var chargePayload struct {
+		ManualHomeCharge bool            `json:"manual_home_charge"`
+		Telemetry        BridgeTelemetry `json:"telemetry"`
+	}
+	if err := json.NewDecoder(chargeResp.Body).Decode(&chargePayload); err != nil {
+		_ = chargeResp.Body.Close()
+		t.Fatalf("decode /api/charge failed: %v", err)
+	}
+	_ = chargeResp.Body.Close()
+	if chargeResp.StatusCode != http.StatusOK || !chargePayload.ManualHomeCharge || !chargePayload.Telemetry.HomeChargingActive {
+		t.Fatalf("unexpected /api/charge response: status=%d payload=%+v", chargeResp.StatusCode, chargePayload)
 	}
 }
 
