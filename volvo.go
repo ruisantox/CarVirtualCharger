@@ -21,9 +21,40 @@ type VolvoState struct {
 	ChargingType            string     `json:"charging_type"`
 	BatteryChargeLevel      *float64   `json:"battery_charge_level"`
 	ElectricRangeKm         *int       `json:"electric_range_km"`
+	ChargingPowerW          *float64   `json:"charging_power_w"`
+	TargetSocPercent        *int       `json:"target_soc_percent"`
+	EstimatedChargeMinutes  *int       `json:"estimated_charge_minutes"`
+	ChargingCurrentLimitA   *int       `json:"charging_current_limit_a"`
+	TokenExpiresAt          *time.Time `json:"token_expires_at,omitempty"`
+	HasRefreshToken         bool       `json:"has_refresh_token"`
 	LastPollAt              *time.Time `json:"last_poll_at"`
 	LastSuccessAt           *time.Time `json:"last_success_at"`
 	LastError               string     `json:"last_error"`
+}
+
+// CarController abstracts charging actuation for the configured vehicle/wallbox.
+type CarController interface {
+	ApplyChargeLimit(ctx context.Context, limitW *float64, limitA *float64, active bool) (string, error)
+}
+
+// VolvoReadOnlyController documents that Volvo Energy API v2 is strictly
+// read-only (no vehicle-side remote start/stop or current limit commands).
+type VolvoReadOnlyController struct{}
+
+func (VolvoReadOnlyController) ApplyChargeLimit(_ context.Context, limitW *float64, limitA *float64, active bool) (string, error) {
+	if !active {
+		return "Victron limit cleared (Volvo Energy API v2 is read-only; no remote command sent)", nil
+	}
+	switch {
+	case limitW != nil && limitA != nil:
+		return fmt.Sprintf("Victron requested %.0f W / %.1f A (Volvo Energy API v2 is read-only — pair a controllable wallbox to actuate)", *limitW, *limitA), nil
+	case limitW != nil:
+		return fmt.Sprintf("Victron requested %.0f W (Volvo Energy API v2 is read-only — pair a controllable wallbox to actuate)", *limitW), nil
+	case limitA != nil:
+		return fmt.Sprintf("Victron requested %.1f A (Volvo Energy API v2 is read-only — pair a controllable wallbox to actuate)", *limitA), nil
+	default:
+		return "Victron sent load control update (Volvo Energy API v2 is read-only)", nil
+	}
 }
 
 type volvoTokenFile struct {
@@ -50,6 +81,10 @@ type volvoEnergyStateResponse struct {
 	ChargerConnectionStatus *volvoStringResource `json:"chargerConnectionStatus"`
 	ChargingStatus          *volvoStringResource `json:"chargingStatus"`
 	ChargingType            *volvoStringResource `json:"chargingType"`
+	ChargingPower           *volvoFloatResource  `json:"chargingPower"`
+	TargetBatteryLevel      *volvoIntResource    `json:"targetBatteryChargeLevel"`
+	EstimatedChargingTime   *volvoIntResource    `json:"estimatedChargingTimeToTargetBatteryChargeLevel"`
+	ChargingCurrentLimit    *volvoIntResource    `json:"chargingCurrentLimit"`
 }
 
 type volvoFloatResource struct {
@@ -346,12 +381,71 @@ func (p *VolvoPoller) PollOnce(ctx context.Context) (VolvoState, error) {
 		val := *r.Value
 		state.ElectricRangeKm = &val
 	}
+	if r := parsed.ChargingPower; r != nil && (r.Status == "" || strings.EqualFold(r.Status, "OK")) && r.Value != nil {
+		val := *r.Value
+		state.ChargingPowerW = &val
+	}
+	if r := parsed.TargetBatteryLevel; r != nil && (r.Status == "" || strings.EqualFold(r.Status, "OK")) && r.Value != nil {
+		val := *r.Value
+		state.TargetSocPercent = &val
+	}
+	if r := parsed.EstimatedChargingTime; r != nil && (r.Status == "" || strings.EqualFold(r.Status, "OK")) && r.Value != nil {
+		val := *r.Value
+		state.EstimatedChargeMinutes = &val
+	}
+	if r := parsed.ChargingCurrentLimit; r != nil && (r.Status == "" || strings.EqualFold(r.Status, "OK")) && r.Value != nil {
+		val := *r.Value
+		state.ChargingCurrentLimitA = &val
+	}
+
+	p.mu.Lock()
+	if !p.tokens.ExpiresAt.IsZero() {
+		exp := p.tokens.ExpiresAt
+		state.TokenExpiresAt = &exp
+	}
+	state.HasRefreshToken = p.tokens.RefreshToken != ""
+	p.mu.Unlock()
 
 	return state, nil
 }
 
+// CheckCapabilities performs a best-effort call to Volvo Energy API v2
+// /capabilities and logs the result without blocking polling on 403/errors.
+func (p *VolvoPoller) CheckCapabilities(ctx context.Context) {
+	token, err := p.ensureAccessToken(ctx, false)
+	if err != nil {
+		p.logger.Debugf("volvo", "Skipping capabilities check: %v", err)
+		return
+	}
+	endpoint := fmt.Sprintf("%s/vehicles/%s/capabilities", p.cfg.VolvoAPIBaseURL, url.PathEscape(p.cfg.VolvoVIN))
+	req, err := http.NewRequestWithContext(ctx, http.MethodGet, endpoint, nil)
+	if err != nil {
+		return
+	}
+	req.Header.Set("Accept", "application/json")
+	req.Header.Set("Authorization", "Bearer "+token)
+	req.Header.Set("vcc-api-key", p.cfg.VolvoAPIKey)
+
+	resp, err := p.httpClient.Do(req)
+	if err != nil {
+		p.logger.Debugf("volvo", "Capabilities check failed: %v", err)
+		return
+	}
+	defer resp.Body.Close()
+	body, _ := io.ReadAll(io.LimitReader(resp.Body, 1<<20))
+	if resp.StatusCode == http.StatusOK {
+		p.logger.Infof("volvo", "Volvo Energy API v2 capabilities verified for VIN %s", p.cfg.VolvoVIN)
+		p.logger.Debugf("volvo", "Capabilities response: %s", strings.TrimSpace(string(body)))
+	} else {
+		p.logger.Debugf("volvo", "Capabilities check returned HTTP %d (optional scope energy:capability:read)", resp.StatusCode)
+	}
+}
+
 func (p *VolvoPoller) Run(ctx context.Context, onUpdate func(VolvoState)) {
 	p.logger.Infof("volvo", "Starting Volvo Energy API v2 poller for VIN %s (interval: %s)", p.cfg.VolvoVIN, p.cfg.VolvoPollInterval)
+	capCtx, capCancel := context.WithTimeout(ctx, 10*time.Second)
+	p.CheckCapabilities(capCtx)
+	capCancel()
 
 	poll := func() {
 		pollCtx, cancel := context.WithTimeout(ctx, 20*time.Second)
@@ -365,8 +459,20 @@ func (p *VolvoPoller) Run(ctx context.Context, onUpdate func(VolvoState)) {
 			if st.BatteryChargeLevel != nil {
 				socText = fmt.Sprintf("%.1f%%", *st.BatteryChargeLevel)
 			}
-			p.logger.Debugf("volvo", "Poll OK: conn=%s charging=%s soc=%s",
-				st.ChargerConnectionStatus, st.ChargingStatus, socText)
+			powerText := "N/A"
+			if st.ChargingPowerW != nil {
+				powerText = fmt.Sprintf("%.0fW", *st.ChargingPowerW)
+			}
+			targetText := "N/A"
+			if st.TargetSocPercent != nil {
+				targetText = fmt.Sprintf("%d%%", *st.TargetSocPercent)
+			}
+			etaText := "N/A"
+			if st.EstimatedChargeMinutes != nil {
+				etaText = fmt.Sprintf("%dm", *st.EstimatedChargeMinutes)
+			}
+			p.logger.Debugf("volvo", "Poll OK: conn=%s charging=%s power=%s soc=%s target=%s eta=%s",
+				st.ChargerConnectionStatus, st.ChargingStatus, powerText, socText, targetText, etaText)
 		}
 		if onUpdate != nil {
 			onUpdate(st)

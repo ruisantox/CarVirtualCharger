@@ -168,6 +168,8 @@ The Go server listens on `http://0.0.0.0:8099` (IPv4 `tcp4`) and serves both the
 | `GET /api/status` | Returns JSON snapshot with `service`, `modules`, `eebus` (including `device_name`, `mdns_service_name`, `brand`, `model`, `serial`, `device_type`, `ski`, `ship_id`, peers, discovered services), and `telemetry` (including `manual_home_charge`). |
 | `POST /api/eebus/pair` | Initiates an outbound SHIP pairing/connection attempt for `{"ski":"...","name":"..."}`. |
 | `POST /api/charge` | Starts or stops a manual home charging session (`{"active":true|false}`). |
+| `POST /api/control/victron` | Enables or disables Victron ESS load control handling (`{"enabled":true|false}`). |
+| `GET /api/sessions` | Returns persisted charging sessions from `/data/sessions.json` (newest first). |
 | `GET /api/logs?limit=200&level=ALL&module=ALL` | Returns up to the last 200 structured log entries from the in-memory ring buffer. |
 | `GET /api/logs/stream?level=ALL&module=ALL` | Server-Sent Events (`event: log`) live stream with 20s `: ping` keep-alives. |
 
@@ -181,6 +183,8 @@ The Go server listens on `http://0.0.0.0:8099` (IPv4 `tcp4`) and serves both the
 | `eebus-key.pem` | `0600` | Matching ECDSA P-256 private key. |
 | `eebus-trusted-peers.json` | `0600` | Persisted paired/trusted Victron GX peers restored on startup. |
 | `volvo_token.json` | `0600` | Latest rotated Volvo OAuth2 access and refresh tokens (written atomically). |
+| `sessions.json` | `0600` | Persisted charging session history (up to last 100 sessions). |
+| `control_state.json` | `0600` | Persisted `victron_control_enabled` and `manual_home_charge` toggles. |
 | `options.json` | *(read-only)* | Home Assistant OS add-on options file (optional fallback). |
 
 ---

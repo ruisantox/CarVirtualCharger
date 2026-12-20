@@ -477,6 +477,46 @@ body {
   border-color: rgba(34, 197, 94, 0.75);
 }
 
+.charge-control-actions {
+  display: flex;
+  flex-direction: column;
+  align-items: stretch;
+  gap: 8px;
+  min-width: 190px;
+}
+
+.charge-control-note {
+  font-size: 12px;
+  color: var(--text-secondary);
+}
+
+.btn-ctrl-on {
+  background: rgba(56, 189, 248, 0.14);
+  border-color: rgba(56, 189, 248, 0.4);
+  color: #bae6fd;
+}
+
+.btn-ctrl-off {
+  background: rgba(245, 158, 11, 0.14);
+  border-color: rgba(245, 158, 11, 0.4);
+  color: #fde68a;
+}
+
+.sessions-panel {
+  padding: 14px 18px;
+}
+
+.sessions-empty {
+  padding: 14px 0 4px;
+  font-size: 13px;
+  color: var(--text-secondary);
+}
+
+.sessions-table-wrap {
+  overflow-x: auto;
+  margin-top: 8px;
+}
+
 /* Telemetry Grid */
 .telemetry-grid {
   display: grid;

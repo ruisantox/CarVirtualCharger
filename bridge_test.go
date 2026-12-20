@@ -262,7 +262,10 @@ func TestVolvoTokenRotationAndEnergyState(t *testing.T) {
 				"chargingStatus": {"status": "OK", "value": "CHARGING", "updatedAt": "2026-12-18T17:00:00Z"},
 				"chargingType": {"status": "OK", "value": "AC", "updatedAt": "2026-12-18T17:00:00Z"},
 				"batteryChargeLevel": {"status": "OK", "value": 78.5, "unit": "percentage", "updatedAt": "2026-12-18T17:00:00Z"},
-				"electricRange": {"status": "OK", "value": 310, "unit": "km", "updatedAt": "2026-12-18T17:00:00Z"}
+				"electricRange": {"status": "OK", "value": 310, "unit": "km", "updatedAt": "2026-12-18T17:00:00Z"},
+				"chargingPower": {"status": "OK", "value": 11040, "unit": "W", "updatedAt": "2026-12-18T17:00:00Z"},
+				"targetBatteryChargeLevel": {"status": "OK", "value": 90, "unit": "%", "updatedAt": "2026-12-18T17:00:00Z"},
+				"estimatedChargingTimeToTargetBatteryChargeLevel": {"status": "OK", "value": 45, "unit": "MINUTES", "updatedAt": "2026-12-18T17:00:00Z"}
 			}`))
 
 		default:
@@ -301,6 +304,15 @@ func TestVolvoTokenRotationAndEnergyState(t *testing.T) {
 	}
 	if st.ElectricRangeKm == nil || *st.ElectricRangeKm != 310 {
 		t.Fatalf("unexpected ElectricRangeKm: %+v", st.ElectricRangeKm)
+	}
+	if st.ChargingPowerW == nil || *st.ChargingPowerW != 11040 {
+		t.Fatalf("unexpected ChargingPowerW: %+v", st.ChargingPowerW)
+	}
+	if st.TargetSocPercent == nil || *st.TargetSocPercent != 90 {
+		t.Fatalf("unexpected TargetSocPercent: %+v", st.TargetSocPercent)
+	}
+	if st.EstimatedChargeMinutes == nil || *st.EstimatedChargeMinutes != 45 {
+		t.Fatalf("unexpected EstimatedChargeMinutes: %+v", st.EstimatedChargeMinutes)
 	}
 
 	rawToken, err := os.ReadFile(cfg.VolvoTokenFile())
@@ -504,6 +516,12 @@ func TestWebServerEndpointsAndSSE(t *testing.T) {
 	ws.SetChargeHandler(func(active bool) BridgeTelemetry {
 		return state.SetManualHomeCharge(active)
 	})
+	ws.SetVictronControlHandler(func(enabled bool) BridgeTelemetry {
+		return state.SetVictronControlEnabled(enabled)
+	})
+	store := NewSessionStore(cfg.DataDir, logger)
+	state.SetSessionStore(store)
+	ws.SetSessionsHandler(store.List)
 	if err := ws.Start(); err != nil {
 		t.Fatalf("WebServer Start failed: %v", err)
 	}
@@ -632,6 +650,39 @@ func TestWebServerEndpointsAndSSE(t *testing.T) {
 	if chargeResp.StatusCode != http.StatusOK || !chargePayload.ManualHomeCharge || !chargePayload.Telemetry.HomeChargingActive {
 		t.Fatalf("unexpected /api/charge response: status=%d payload=%+v", chargeResp.StatusCode, chargePayload)
 	}
+
+	// 8. POST /api/control/victron
+	ctrlResp, err := http.Post(baseURL+"/api/control/victron", "application/json", strings.NewReader(`{"enabled":false}`))
+	if err != nil {
+		t.Fatalf("POST /api/control/victron failed: %v", err)
+	}
+	var ctrlPayload struct {
+		VictronControlEnabled bool            `json:"victron_control_enabled"`
+		Telemetry             BridgeTelemetry `json:"telemetry"`
+	}
+	if err := json.NewDecoder(ctrlResp.Body).Decode(&ctrlPayload); err != nil {
+		_ = ctrlResp.Body.Close()
+		t.Fatalf("decode /api/control/victron failed: %v", err)
+	}
+	_ = ctrlResp.Body.Close()
+	if ctrlResp.StatusCode != http.StatusOK || ctrlPayload.VictronControlEnabled {
+		t.Fatalf("unexpected /api/control/victron response: status=%d payload=%+v", ctrlResp.StatusCode, ctrlPayload)
+	}
+
+	// 9. GET /api/sessions
+	sessResp, err := http.Get(baseURL + "/api/sessions")
+	if err != nil {
+		t.Fatalf("GET /api/sessions failed: %v", err)
+	}
+	var sessions []ChargingSession
+	if err := json.NewDecoder(sessResp.Body).Decode(&sessions); err != nil {
+		_ = sessResp.Body.Close()
+		t.Fatalf("decode /api/sessions failed: %v", err)
+	}
+	_ = sessResp.Body.Close()
+	if sessResp.StatusCode != http.StatusOK || len(sessions) == 0 {
+		t.Fatalf("expected persisted session in GET /api/sessions: status=%d len=%d", sessResp.StatusCode, len(sessions))
+	}
 }
 
 func TestConfigOptionsJSONFallback(t *testing.T) {
@@ -659,8 +710,8 @@ func TestConfigOptionsJSONFallback(t *testing.T) {
 	if cfg.LogLevel != LevelDebug || !cfg.EnableVolvo || cfg.VolvoVIN != "YV1TEST1234567890" {
 		t.Fatalf("unexpected config from options.json: %+v", cfg)
 	}
-	if cfg.EEBUSDeviceName != "Garage Volvo Charger" || cfg.EEBUSModel != "Garage Volvo Charger" {
-		t.Fatalf("expected EEBUSDeviceName and EEBUSModel from options.json, got device_name=%q model=%q", cfg.EEBUSDeviceName, cfg.EEBUSModel)
+	if cfg.EEBUSDeviceName != "Garage Volvo Charger" || cfg.EEBUSModel != "DataEVChargerV1" {
+		t.Fatalf("expected EEBUSDeviceName from options.json and default EEBUSModel, got device_name=%q model=%q", cfg.EEBUSDeviceName, cfg.EEBUSModel)
 	}
 	if !cfg.ShellySinglePhase || cfg.ShellyIP != "10.0.0.99" {
 		t.Fatalf("expected env override on SHELLY_IP and single phase from options.json: %+v", cfg)

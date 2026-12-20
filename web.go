@@ -18,13 +18,15 @@ import (
 var embeddedUIFS embed.FS
 
 type WebServer struct {
-	cfg        Config
-	logger     *RingLogger
-	state      *AppState
-	server     *http.Server
-	uiRoot     fs.FS
-	pairFunc   func(ski, name string) error
-	chargeFunc func(active bool) BridgeTelemetry
+	cfg                Config
+	logger             *RingLogger
+	state              *AppState
+	server             *http.Server
+	uiRoot             fs.FS
+	pairFunc           func(ski, name string) error
+	chargeFunc         func(active bool) BridgeTelemetry
+	victronControlFunc func(enabled bool) BridgeTelemetry
+	sessionsFunc       func() []ChargingSession
 }
 
 func (ws *WebServer) SetPairHandler(fn func(ski, name string) error) {
@@ -33,6 +35,14 @@ func (ws *WebServer) SetPairHandler(fn func(ski, name string) error) {
 
 func (ws *WebServer) SetChargeHandler(fn func(active bool) BridgeTelemetry) {
 	ws.chargeFunc = fn
+}
+
+func (ws *WebServer) SetVictronControlHandler(fn func(enabled bool) BridgeTelemetry) {
+	ws.victronControlFunc = fn
+}
+
+func (ws *WebServer) SetSessionsHandler(fn func() []ChargingSession) {
+	ws.sessionsFunc = fn
 }
 
 func NewWebServer(cfg Config, logger *RingLogger, state *AppState) (*WebServer, error) {
@@ -55,6 +65,8 @@ func NewWebServer(cfg Config, logger *RingLogger, state *AppState) (*WebServer, 
 	mux.HandleFunc("GET /api/logs/stream", ws.handleLogsStream)
 	mux.HandleFunc("POST /api/eebus/pair", ws.handlePair)
 	mux.HandleFunc("POST /api/charge", ws.handleCharge)
+	mux.HandleFunc("POST /api/control/victron", ws.handleVictronControl)
+	mux.HandleFunc("GET /api/sessions", ws.handleSessions)
 	mux.Handle("/", ws.handleStatic())
 
 	ws.server = &http.Server{
@@ -154,6 +166,35 @@ func (ws *WebServer) handleCharge(w http.ResponseWriter, r *http.Request) {
 		"manual_home_charge": t.ManualHomeCharge,
 		"telemetry":          t,
 	})
+}
+
+func (ws *WebServer) handleVictronControl(w http.ResponseWriter, r *http.Request) {
+	if ws.victronControlFunc == nil {
+		writeJSON(w, http.StatusServiceUnavailable, map[string]string{"error": "victron control handler unavailable"})
+		return
+	}
+
+	var req struct {
+		Enabled bool `json:"enabled"`
+	}
+	if err := json.NewDecoder(http.MaxBytesReader(w, r.Body, 1024)).Decode(&req); err != nil {
+		writeJSON(w, http.StatusBadRequest, map[string]string{"error": "invalid JSON body"})
+		return
+	}
+
+	t := ws.victronControlFunc(req.Enabled)
+	writeJSON(w, http.StatusOK, map[string]any{
+		"victron_control_enabled": t.VictronControlEnabled,
+		"telemetry":               t,
+	})
+}
+
+func (ws *WebServer) handleSessions(w http.ResponseWriter, r *http.Request) {
+	if ws.sessionsFunc == nil {
+		writeJSON(w, http.StatusOK, []ChargingSession{})
+		return
+	}
+	writeJSON(w, http.StatusOK, ws.sessionsFunc())
 }
 
 func (ws *WebServer) handleStatus(w http.ResponseWriter, r *http.Request) {

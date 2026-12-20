@@ -62,6 +62,9 @@ export default function App() {
   const [pairFeedback, setPairFeedback] = useState(null);
   const [chargeBusy, setChargeBusy] = useState(false);
   const [chargeError, setChargeError] = useState('');
+  const [victronCtrlBusy, setVictronCtrlBusy] = useState(false);
+  const [victronCtrlError, setVictronCtrlError] = useState('');
+  const [sessions, setSessions] = useState([]);
   const [activeTab, setActiveTab] = useState(() =>
     window.location.hash === '#guide' ? 'guide' : 'dashboard'
   );
@@ -114,6 +117,28 @@ export default function App() {
 
     fetchStatus();
     const timer = setInterval(fetchStatus, 2000);
+    return () => {
+      active = false;
+      clearInterval(timer);
+    };
+  }, []);
+
+  useEffect(() => {
+    let active = true;
+    const fetchSessions = async () => {
+      try {
+        const res = await fetch('./api/sessions', { cache: 'no-store' });
+        if (!res.ok) return;
+        const data = await res.json();
+        if (active && Array.isArray(data)) {
+          setSessions(data);
+        }
+      } catch {
+        // ignore transient errors
+      }
+    };
+    fetchSessions();
+    const timer = setInterval(fetchSessions, 5000);
     return () => {
       active = false;
       clearInterval(timer);
@@ -279,6 +304,32 @@ export default function App() {
     }
   };
 
+  const handleToggleVictronControl = async () => {
+    const nextEnabled = !(status?.telemetry?.victron_control_enabled !== false);
+    setVictronCtrlBusy(true);
+    setVictronCtrlError('');
+    try {
+      const res = await fetch('./api/control/victron', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ enabled: nextEnabled }),
+      });
+      const payload = await res.json().catch(() => ({}));
+      if (!res.ok) {
+        throw new Error(payload.error || `HTTP ${res.status}`);
+      }
+      setStatus((prev) =>
+        prev && payload.telemetry
+          ? { ...prev, telemetry: payload.telemetry }
+          : prev
+      );
+    } catch (err) {
+      setVictronCtrlError(err instanceof Error ? err.message : 'Failed to toggle Victron ESS control');
+    } finally {
+      setVictronCtrlBusy(false);
+    }
+  };
+
   const eebus = status?.eebus || {};
   const telemetry = status?.telemetry || {};
   const modules = status?.modules || {};
@@ -308,6 +359,8 @@ export default function App() {
       : telemetry.car_connected
         ? 'Connected (Idle)'
         : 'Disconnected';
+
+  const victronControlEnabled = telemetry.victron_control_enabled !== false;
 
   return (
     <div className="app-shell">
@@ -512,7 +565,7 @@ export default function App() {
 
           <section className="panel charge-control-bar" aria-label="Home Charging Control">
             <div className="charge-control-info">
-              <div className="section-label">Home Charging Session</div>
+              <div className="section-label">Home Charging &amp; Controller Mode</div>
               <div className="charge-control-title-row">
                 <strong>
                   {telemetry.manual_home_charge
@@ -527,26 +580,55 @@ export default function App() {
                   <span className="dot" />
                   <span>{telemetry.manual_home_charge ? 'At Home' : 'Standby'}</span>
                 </span>
+                <span
+                  className={`status-badge ${
+                    victronControlEnabled ? 'badge-info' : 'badge-warn'
+                  }`}
+                >
+                  <span className="dot" />
+                  <span>
+                    {victronControlEnabled ? 'Victron ESS Control: ON' : 'External Controller Mode'}
+                  </span>
+                </span>
               </div>
               <p className="charge-control-desc">
-                Plug in the car, start charging, then press <strong>Charge</strong> to mark this as
-                a home charging session for Victron GX.
+                Press <strong>Charge</strong> when plugged in at home. Toggle{' '}
+                <strong>Victron ESS Control</strong> off if another controller manages your car.
               </p>
+              {telemetry.last_victron_command_note && (
+                <span className="charge-control-note">{telemetry.last_victron_command_note}</span>
+              )}
               {chargeError && <span className="poll-error">{chargeError}</span>}
+              {victronCtrlError && <span className="poll-error">{victronCtrlError}</span>}
             </div>
-            <button
-              type="button"
-              id="charge-session-button"
-              className={`btn btn-charge ${telemetry.manual_home_charge ? 'btn-charge-active' : ''}`}
-              onClick={handleToggleCharge}
-              disabled={chargeBusy}
-            >
-              {chargeBusy
-                ? 'Updating…'
-                : telemetry.manual_home_charge
-                  ? 'Stop Charge Session'
-                  : 'Charge'}
-            </button>
+            <div className="charge-control-actions">
+              <button
+                type="button"
+                id="charge-session-button"
+                className={`btn btn-charge ${telemetry.manual_home_charge ? 'btn-charge-active' : ''}`}
+                onClick={handleToggleCharge}
+                disabled={chargeBusy}
+              >
+                {chargeBusy
+                  ? 'Updating…'
+                  : telemetry.manual_home_charge
+                    ? 'Stop Charge Session'
+                    : 'Charge'}
+              </button>
+              <button
+                type="button"
+                id="victron-control-button"
+                className={`btn btn-sm ${victronControlEnabled ? 'btn-ctrl-on' : 'btn-ctrl-off'}`}
+                onClick={handleToggleVictronControl}
+                disabled={victronCtrlBusy}
+              >
+                {victronCtrlBusy
+                  ? 'Updating…'
+                  : victronControlEnabled
+                    ? 'Victron ESS Control: ON'
+                    : 'Victron ESS Control: OFF'}
+              </button>
+            </div>
           </section>
 
           <section className="telemetry-grid" aria-label="Live Telemetry">
@@ -652,8 +734,69 @@ export default function App() {
                       ? 'Awaiting car state'
                       : 'Car module disabled (Volvo)'}
                 </span>
+                {typeof telemetry.target_soc_percent === 'number' && (
+                  <span>Target SoC: {telemetry.target_soc_percent}%</span>
+                )}
+                {typeof telemetry.estimated_charge_minutes === 'number' && (
+                  <span>ETA: {telemetry.estimated_charge_minutes} min</span>
+                )}
               </div>
             </article>
+          </section>
+
+          <section className="panel sessions-panel" aria-label="Charging Sessions">
+            <div className="log-toolbar">
+              <div className="log-toolbar-left">
+                <span className="log-toolbar-title">Charging Sessions</span>
+                <span className="status-badge badge-muted">
+                  <span className="dot" />
+                  <span>{sessions.length} stored</span>
+                </span>
+              </div>
+            </div>
+            {sessions.length === 0 ? (
+              <div className="sessions-empty">
+                No charging sessions recorded yet. Press <strong>Charge</strong> when plugged in at
+                home to record a session.
+              </div>
+            ) : (
+              <div className="sessions-table-wrap">
+                <table className="data-table">
+                  <thead>
+                    <tr>
+                      <th>Started</th>
+                      <th>Status</th>
+                      <th>Source</th>
+                      <th>Duration</th>
+                      <th>SoC</th>
+                      <th>Peak</th>
+                      <th>Energy</th>
+                    </tr>
+                  </thead>
+                  <tbody>
+                    {sessions.slice(0, 12).map((sess) => (
+                      <tr key={sess.id}>
+                        <td className="mono">{new Date(sess.started_at).toLocaleString()}</td>
+                        <td>{sess.active ? 'Active' : 'Completed'}</td>
+                        <td className="mono">{sess.source || '—'}</td>
+                        <td className="mono">{formatUptime(sess.duration_seconds)}</td>
+                        <td className="mono">
+                          {typeof sess.start_soc_percent === 'number'
+                            ? `${Math.round(sess.start_soc_percent)}% → ${
+                                typeof sess.end_soc_percent === 'number'
+                                  ? `${Math.round(sess.end_soc_percent)}%`
+                                  : '—'
+                              }`
+                            : '—'}
+                        </td>
+                        <td className="mono">{Math.round(sess.peak_power_w || 0)} W</td>
+                        <td className="mono">{((sess.energy_wh || 0) / 1000).toFixed(2)} kWh</td>
+                      </tr>
+                    ))}
+                  </tbody>
+                </table>
+              </div>
+            )}
           </section>
 
           <section className="panel log-panel" aria-label="Live Log Console">

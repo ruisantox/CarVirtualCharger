@@ -12,7 +12,7 @@ import (
 	"github.com/enbility/spine-go/model"
 )
 
-const appVersion = "1.2.1"
+const appVersion = "1.3.0"
 
 type ServiceMeta struct {
 	Name          string    `json:"name"`
@@ -67,12 +67,23 @@ type BridgeTelemetry struct {
 	CarCharging             bool                                    `json:"car_charging"`
 	HomeChargingActive      bool                                    `json:"home_charging_active"`
 	ManualHomeCharge        bool                                    `json:"manual_home_charge"`
+	VictronControlEnabled   bool                                    `json:"victron_control_enabled"`
 	PublicChargerIgnored    bool                                    `json:"public_charger_ignored"`
 	SocPercent              *float64                                `json:"soc_percent"`
+	TargetSocPercent        *int                                    `json:"target_soc_percent"`
+	EstimatedChargeMinutes  *int                                    `json:"estimated_charge_minutes"`
+	ChargingCurrentLimitA   *int                                    `json:"charging_current_limit_a"`
+	CarPowerW               *float64                                `json:"car_power_w"`
 	ElectricRangeKm         *int                                    `json:"electric_range_km"`
 	ChargingType            string                                  `json:"charging_type"`
 	ChargerConnectionStatus string                                  `json:"charger_connection_status"`
 	ChargingStatus          string                                  `json:"charging_status"`
+	ActiveSessionID         string                                  `json:"active_session_id"`
+	ActiveSessionSeconds    int64                                   `json:"active_session_seconds"`
+	LastVictronLimitW       *float64                                `json:"last_victron_limit_w"`
+	LastVictronLimitA       *float64                                `json:"last_victron_limit_a"`
+	LastVictronCommandAt    *time.Time                              `json:"last_victron_command_at"`
+	LastVictronCommandNote  string                                  `json:"last_victron_command_note"`
 	LastVolvoPollAt         *time.Time                              `json:"last_volvo_poll_at"`
 	LastVolvoError          string                                  `json:"last_volvo_error"`
 	LastShellyPollAt        *time.Time                              `json:"last_shelly_poll_at"`
@@ -100,12 +111,19 @@ type AppState struct {
 	volvoState  VolvoState
 	shellyState ShellyState
 
-	hasSessionStart  bool
-	sessionStartWh   float64
-	wasHomeCharging  bool
-	manualHomeCharge bool
+	hasSessionStart       bool
+	sessionStartWh        float64
+	wasHomeCharging       bool
+	manualHomeCharge      bool
+	victronControlEnabled bool
 
-	telemetry BridgeTelemetry
+	lastVictronLimitW      *float64
+	lastVictronLimitA      *float64
+	lastVictronCommandAt   *time.Time
+	lastVictronCommandNote string
+
+	sessionStore *SessionStore
+	telemetry    BridgeTelemetry
 }
 
 func NewAppState(cfg Config) *AppState {
@@ -146,8 +164,9 @@ func NewAppState(cfg Config) *AppState {
 			AutoAccept:      cfg.EEBUSAutoAccept,
 			PairingState:    "waiting",
 			PairingLabel:    "Waiting for Pairing",
-			UseCases:        []string{"EVSECC", "EVCC", "EVCEM", "EVSOC", "MPC"},
+			UseCases:        []string{"EVSECC", "EVCC", "EVCEM", "EVSOC", "MPC", "OSCEV"},
 		},
+		victronControlEnabled: true,
 	}
 	st.recomputeLocked()
 	return st
@@ -258,10 +277,70 @@ func (s *AppState) UpdateShelly(st ShellyState) BridgeTelemetry {
 	return s.recomputeLocked()
 }
 
+func (s *AppState) SetSessionStore(store *SessionStore) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	s.sessionStore = store
+}
+
+func (s *AppState) ApplyControlState(st ControlState) BridgeTelemetry {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	s.victronControlEnabled = st.VictronControlEnabled
+	s.manualHomeCharge = st.ManualHomeCharge
+	return s.recomputeLocked()
+}
+
+func (s *AppState) ControlState() ControlState {
+	s.mu.RLock()
+	defer s.mu.RUnlock()
+	return ControlState{
+		VictronControlEnabled: s.victronControlEnabled,
+		ManualHomeCharge:      s.manualHomeCharge,
+	}
+}
+
+func (s *AppState) IsVictronControlEnabled() bool {
+	s.mu.RLock()
+	defer s.mu.RUnlock()
+	return s.victronControlEnabled
+}
+
 func (s *AppState) SetManualHomeCharge(active bool) BridgeTelemetry {
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	s.manualHomeCharge = active
+	return s.recomputeLocked()
+}
+
+func (s *AppState) SetVictronControlEnabled(enabled bool) BridgeTelemetry {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	s.victronControlEnabled = enabled
+	if !enabled {
+		s.lastVictronCommandNote = "Victron ESS control disabled (external controller active)"
+	}
+	return s.recomputeLocked()
+}
+
+func (s *AppState) RecordVictronCommand(limitW, limitA *float64, note string) BridgeTelemetry {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	now := time.Now().UTC()
+	s.lastVictronCommandAt = &now
+	s.lastVictronCommandNote = note
+	if limitW != nil {
+		v := *limitW
+		s.lastVictronLimitW = &v
+	} else {
+		s.lastVictronLimitW = nil
+	}
+	if limitA != nil {
+		v := *limitA
+		s.lastVictronLimitA = &v
+	} else {
+		s.lastVictronLimitA = nil
+	}
 	return s.recomputeLocked()
 }
 
@@ -311,9 +390,37 @@ func cloneTelemetry(t BridgeTelemetry) BridgeTelemetry {
 		v := *t.SocPercent
 		out.SocPercent = &v
 	}
+	if t.TargetSocPercent != nil {
+		v := *t.TargetSocPercent
+		out.TargetSocPercent = &v
+	}
+	if t.EstimatedChargeMinutes != nil {
+		v := *t.EstimatedChargeMinutes
+		out.EstimatedChargeMinutes = &v
+	}
+	if t.ChargingCurrentLimitA != nil {
+		v := *t.ChargingCurrentLimitA
+		out.ChargingCurrentLimitA = &v
+	}
+	if t.CarPowerW != nil {
+		v := *t.CarPowerW
+		out.CarPowerW = &v
+	}
 	if t.ElectricRangeKm != nil {
 		v := *t.ElectricRangeKm
 		out.ElectricRangeKm = &v
+	}
+	if t.LastVictronLimitW != nil {
+		v := *t.LastVictronLimitW
+		out.LastVictronLimitW = &v
+	}
+	if t.LastVictronLimitA != nil {
+		v := *t.LastVictronLimitA
+		out.LastVictronLimitA = &v
+	}
+	if t.LastVictronCommandAt != nil {
+		v := *t.LastVictronCommandAt
+		out.LastVictronCommandAt = &v
 	}
 	return out
 }
@@ -345,6 +452,22 @@ func (s *AppState) recomputeLocked() BridgeTelemetry {
 		if s.volvoState.BatteryChargeLevel != nil {
 			v := *s.volvoState.BatteryChargeLevel
 			t.SocPercent = &v
+		}
+		if s.volvoState.TargetSocPercent != nil {
+			v := *s.volvoState.TargetSocPercent
+			t.TargetSocPercent = &v
+		}
+		if s.volvoState.EstimatedChargeMinutes != nil {
+			v := *s.volvoState.EstimatedChargeMinutes
+			t.EstimatedChargeMinutes = &v
+		}
+		if s.volvoState.ChargingCurrentLimitA != nil {
+			v := *s.volvoState.ChargingCurrentLimitA
+			t.ChargingCurrentLimitA = &v
+		}
+		if s.volvoState.ChargingPowerW != nil {
+			v := *s.volvoState.ChargingPowerW
+			t.CarPowerW = &v
 		}
 		if s.volvoState.ElectricRangeKm != nil {
 			v := *s.volvoState.ElectricRangeKm
@@ -439,7 +562,39 @@ func (s *AppState) recomputeLocked() BridgeTelemetry {
 		t.OperatingState = model.DeviceDiagnosisOperatingStateTypeNormalOperation
 		t.OperatingLabel = "Charging (Home Session)"
 	}
+
+	// If no Shelly meter is active, feed real car chargingPower (W) to Victron GX
+	if !shellyActivePower && t.HomeChargingActive && volvoEnabled && s.volvoState.ChargingPowerW != nil && *s.volvoState.ChargingPowerW > 0 {
+		powerW := *s.volvoState.ChargingPowerW
+		t.PowerW = powerW
+		if s.cfg.ShellySinglePhase {
+			t.PhasePowersW = map[string]float64{"a": powerW, "b": 0, "c": 0}
+			t.PhaseCurrentsA = map[string]float64{"a": powerW / 230.0, "b": 0, "c": 0}
+			t.PhaseVoltagesV = map[string]float64{"a": 230.0, "b": 0, "c": 0}
+		} else {
+			perPhaseW := powerW / 3.0
+			perPhaseA := perPhaseW / 230.0
+			t.PhasePowersW = map[string]float64{"a": perPhaseW, "b": perPhaseW, "c": perPhaseW}
+			t.PhaseCurrentsA = map[string]float64{"a": perPhaseA, "b": perPhaseA, "c": perPhaseA}
+			t.PhaseVoltagesV = map[string]float64{"a": 230.0, "b": 230.0, "c": 230.0}
+		}
+	}
+
 	t.ManualHomeCharge = s.manualHomeCharge
+	t.VictronControlEnabled = s.victronControlEnabled
+	if s.lastVictronLimitW != nil {
+		v := *s.lastVictronLimitW
+		t.LastVictronLimitW = &v
+	}
+	if s.lastVictronLimitA != nil {
+		v := *s.lastVictronLimitA
+		t.LastVictronLimitA = &v
+	}
+	if s.lastVictronCommandAt != nil {
+		v := *s.lastVictronCommandAt
+		t.LastVictronCommandAt = &v
+	}
+	t.LastVictronCommandNote = s.lastVictronCommandNote
 
 	if shellyEnabled && s.shellyState.Available {
 		if t.HomeChargingActive && !s.wasHomeCharging {
@@ -451,6 +606,14 @@ func (s *AppState) recomputeLocked() BridgeTelemetry {
 			if delta > 0 {
 				t.SessionEnergyWh = delta
 			}
+		}
+	}
+	if s.sessionStore != nil {
+		sessID, sessSec, sessWh := s.sessionStore.Update(t, time.Now().UTC())
+		t.ActiveSessionID = sessID
+		t.ActiveSessionSeconds = sessSec
+		if t.SessionEnergyWh == 0 && sessWh > 0 {
+			t.SessionEnergyWh = sessWh
 		}
 	}
 	s.wasHomeCharging = t.HomeChargingActive
@@ -470,6 +633,14 @@ func main() {
 	logger.Infof("core", "Starting PowerFlowCharger v%s (DATA_DIR=%s)", appVersion, cfg.DataDir)
 
 	state := NewAppState(cfg)
+	sessionStore := NewSessionStore(cfg.DataDir, logger)
+	state.SetSessionStore(sessionStore)
+	savedControl := loadControlState(cfg.DataDir)
+	state.ApplyControlState(savedControl)
+	logger.Infof("core", "Loaded control state (victron_control=%v, manual_home_charge=%v)",
+		savedControl.VictronControlEnabled, savedControl.ManualHomeCharge)
+
+	carController := VolvoReadOnlyController{}
 
 	bridge, err := NewEEBUSBridge(cfg, logger, state)
 	if err != nil {
@@ -500,11 +671,42 @@ func main() {
 		os.Exit(1)
 	}
 	webServer.SetPairHandler(bridge.PairRemoteService)
+	webServer.SetSessionsHandler(sessionStore.List)
 	webServer.SetChargeHandler(func(active bool) BridgeTelemetry {
 		t := state.SetManualHomeCharge(active)
+		if err := saveControlState(cfg.DataDir, state.ControlState()); err != nil {
+			logger.Warnf("core", "Failed to save control state: %v", err)
+		}
 		pushTelemetry(t)
 		logger.Infof("core", "Manual home charging session set to %v", active)
 		return t
+	})
+	webServer.SetVictronControlHandler(func(enabled bool) BridgeTelemetry {
+		t := state.SetVictronControlEnabled(enabled)
+		if err := saveControlState(cfg.DataDir, state.ControlState()); err != nil {
+			logger.Warnf("core", "Failed to save control state: %v", err)
+		}
+		pushTelemetry(t)
+		logger.Infof("core", "Victron ESS control set to %v", enabled)
+		return t
+	})
+	bridge.SetLimitCommandHandler(func(limitW, limitA *float64, active bool) {
+		if !state.IsVictronControlEnabled() {
+			note := "Ignored Victron ESS command (Victron control disabled for external controller)"
+			logger.Infof("eebus", "%s", note)
+			t := state.RecordVictronCommand(limitW, limitA, note)
+			pushTelemetry(t)
+			return
+		}
+		note, err := carController.ApplyChargeLimit(context.Background(), limitW, limitA, active)
+		if err != nil {
+			note = "Failed to apply Victron command: " + err.Error()
+			logger.Warnf("eebus", "%s", note)
+		} else {
+			logger.Infof("eebus", "%s", note)
+		}
+		t := state.RecordVictronCommand(limitW, limitA, note)
+		pushTelemetry(t)
 	})
 	if err := webServer.Start(); err != nil {
 		logger.Errorf("web", "Failed to start web server: %v", err)
