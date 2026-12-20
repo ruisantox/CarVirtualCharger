@@ -3,6 +3,8 @@ package main
 import (
 	"context"
 	"crypto/rand"
+	"crypto/sha256"
+	"encoding/base64"
 	"encoding/hex"
 	"encoding/json"
 	"errors"
@@ -132,6 +134,11 @@ type volvoStringResource struct {
 	Message   string  `json:"message"`
 }
 
+type pendingOAuthSession struct {
+	expiresAt time.Time
+	verifier  string
+}
+
 type VolvoPoller struct {
 	cfg        Config
 	logger     *RingLogger
@@ -139,7 +146,7 @@ type VolvoPoller struct {
 
 	mu            sync.Mutex
 	tokens        volvoTokenFile
-	pendingStates map[string]time.Time
+	pendingStates map[string]pendingOAuthSession
 	wakeCh        chan struct{}
 }
 
@@ -152,7 +159,7 @@ func NewVolvoPoller(cfg Config, logger *RingLogger, client *http.Client) (*Volvo
 		cfg:           cfg,
 		logger:        logger,
 		httpClient:    client,
-		pendingStates: make(map[string]time.Time),
+		pendingStates: make(map[string]pendingOAuthSession),
 		wakeCh:        make(chan struct{}, 1),
 	}
 
@@ -221,14 +228,26 @@ func (p *VolvoPoller) BuildOAuthAuthURL(redirectURI string) (string, string, err
 	}
 	state := hex.EncodeToString(nonce)
 
+	// Generate PKCE S256 verifier/challenge (required by newer Volvo Keycloak vid-dc-* apps)
+	verifierBytes := make([]byte, 32)
+	if _, err := rand.Read(verifierBytes); err != nil {
+		return "", "", fmt.Errorf("generate PKCE verifier: %w", err)
+	}
+	codeVerifier := base64.RawURLEncoding.EncodeToString(verifierBytes)
+	challengeSum := sha256.Sum256([]byte(codeVerifier))
+	codeChallenge := base64.RawURLEncoding.EncodeToString(challengeSum[:])
+
 	now := time.Now().UTC()
 	p.mu.Lock()
-	for k, exp := range p.pendingStates {
-		if now.After(exp) {
+	for k, entry := range p.pendingStates {
+		if now.After(entry.expiresAt) {
 			delete(p.pendingStates, k)
 		}
 	}
-	p.pendingStates[state] = now.Add(oauthStateTTL)
+	p.pendingStates[state] = pendingOAuthSession{
+		expiresAt: now.Add(oauthStateTTL),
+		verifier:  codeVerifier,
+	}
 	p.mu.Unlock()
 
 	q := url.Values{}
@@ -237,6 +256,8 @@ func (p *VolvoPoller) BuildOAuthAuthURL(redirectURI string) (string, string, err
 	q.Set("redirect_uri", redirectURI)
 	q.Set("scope", defaultVolvoOAuthScopes)
 	q.Set("state", state)
+	q.Set("code_challenge", codeChallenge)
+	q.Set("code_challenge_method", "S256")
 
 	return p.authEndpointURL() + "?" + q.Encode(), state, nil
 }
@@ -281,24 +302,29 @@ func (p *VolvoPoller) ExchangeOAuthCode(ctx context.Context, rawInput, redirectU
 		}
 	}
 
-	// Validate CSRF state when present
+	// Validate CSRF state & recover PKCE verifier when present
+	var codeVerifier string
 	if state != "" {
 		now := time.Now().UTC()
 		p.mu.Lock()
-		exp, ok := p.pendingStates[state]
+		entry, ok := p.pendingStates[state]
 		if ok {
 			delete(p.pendingStates, state)
 		}
 		p.mu.Unlock()
-		if !ok || now.After(exp) {
+		if !ok || now.After(entry.expiresAt) {
 			return errors.New("invalid or expired OAuth2 state; generate a fresh login link and try again")
 		}
+		codeVerifier = entry.verifier
 	}
 
 	form := url.Values{}
 	form.Set("grant_type", "authorization_code")
 	form.Set("code", code)
 	form.Set("redirect_uri", redirectURI)
+	if codeVerifier != "" {
+		form.Set("code_verifier", codeVerifier)
+	}
 
 	req, err := http.NewRequestWithContext(ctx, http.MethodPost, p.cfg.VolvoTokenURL, strings.NewReader(form.Encode()))
 	if err != nil {

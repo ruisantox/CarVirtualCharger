@@ -764,8 +764,8 @@ func TestVolvoAdaptivePollingAndOAuthHelper(t *testing.T) {
 			http.Error(w, "bad form", http.StatusBadRequest)
 			return
 		}
-		if r.Form.Get("grant_type") != "authorization_code" || r.Form.Get("code") != "auth-code-123" {
-			http.Error(w, "unexpected grant or code", http.StatusBadRequest)
+		if r.Form.Get("grant_type") != "authorization_code" || r.Form.Get("code") != "auth-code-123" || r.Form.Get("code_verifier") == "" {
+			http.Error(w, "unexpected grant, code, or missing PKCE verifier", http.StatusBadRequest)
 			return
 		}
 		w.Header().Set("Content-Type", "application/json")
@@ -813,7 +813,7 @@ func TestVolvoAdaptivePollingAndOAuthHelper(t *testing.T) {
 	if err != nil {
 		t.Fatalf("BuildOAuthAuthURL failed: %v", err)
 	}
-	if !strings.Contains(authURL, "client_id=cid") || !strings.Contains(authURL, "energy%3Astate%3Aread") || state == "" {
+	if !strings.Contains(authURL, "client_id=cid") || !strings.Contains(authURL, "energy%3Astate%3Aread") || !strings.Contains(authURL, "code_challenge_method=S256") || state == "" {
 		t.Fatalf("unexpected authURL=%q state=%q", authURL, state)
 	}
 	pasted := "http://localhost:8099/callback?code=auth-code-123&state=" + state
