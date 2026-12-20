@@ -495,6 +495,12 @@ func TestWebServerEndpointsAndSSE(t *testing.T) {
 	if err != nil {
 		t.Fatalf("NewWebServer failed: %v", err)
 	}
+	var pairedSKI, pairedName string
+	ws.SetPairHandler(func(ski, name string) error {
+		pairedSKI = ski
+		pairedName = name
+		return nil
+	})
 	if err := ws.Start(); err != nil {
 		t.Fatalf("WebServer Start failed: %v", err)
 	}
@@ -591,6 +597,19 @@ func TestWebServerEndpointsAndSSE(t *testing.T) {
 	_ = resp.Body.Close()
 	if resp.StatusCode != http.StatusOK || !strings.Contains(string(htmlBytes), "PowerFlowCharger") {
 		t.Fatalf("unexpected embedded UI response: status=%d body=%s", resp.StatusCode, string(htmlBytes))
+	}
+
+	// 6. POST /api/eebus/pair
+	pairResp, err := http.Post(baseURL+"/api/eebus/pair", "application/json", strings.NewReader(`{"ski":"7EF3 FD1A E627 C3EA","name":"VictronEnergy-Test"}`))
+	if err != nil {
+		t.Fatalf("POST /api/eebus/pair failed: %v", err)
+	}
+	_ = pairResp.Body.Close()
+	if pairResp.StatusCode != http.StatusOK {
+		t.Fatalf("POST /api/eebus/pair status = %d", pairResp.StatusCode)
+	}
+	if pairedSKI != "7ef3fd1ae627c3ea" || pairedName != "VictronEnergy-Test" {
+		t.Fatalf("unexpected pair handler args: ski=%q name=%q", pairedSKI, pairedName)
 	}
 }
 

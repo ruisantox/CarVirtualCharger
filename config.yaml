@@ -1,5 +1,5 @@
 name: "PowerFlowCharger EEBUS Bridge"
-version: "1.0.0"
+version: "1.1.0"
 slug: "powerflow_charger"
 description: "NotBurros PowerFlow virtual EEBUS EVSE bridge for Victron GX (Venus OS v3.80+) combining Volvo Energy API v2 and Shelly Pro 3EM telemetry."
 url: "https://github.com/ruisantox/CarVirtualCharger"

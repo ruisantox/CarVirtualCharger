@@ -18,11 +18,16 @@ import (
 var embeddedUIFS embed.FS
 
 type WebServer struct {
-	cfg    Config
-	logger *RingLogger
-	state  *AppState
-	server *http.Server
-	uiRoot fs.FS
+	cfg      Config
+	logger   *RingLogger
+	state    *AppState
+	server   *http.Server
+	uiRoot   fs.FS
+	pairFunc func(ski, name string) error
+}
+
+func (ws *WebServer) SetPairHandler(fn func(ski, name string) error) {
+	ws.pairFunc = fn
 }
 
 func NewWebServer(cfg Config, logger *RingLogger, state *AppState) (*WebServer, error) {
@@ -43,6 +48,7 @@ func NewWebServer(cfg Config, logger *RingLogger, state *AppState) (*WebServer, 
 	mux.HandleFunc("GET /api/status", ws.handleStatus)
 	mux.HandleFunc("GET /api/logs", ws.handleLogs)
 	mux.HandleFunc("GET /api/logs/stream", ws.handleLogsStream)
+	mux.HandleFunc("POST /api/eebus/pair", ws.handlePair)
 	mux.Handle("/", ws.handleStatic())
 
 	ws.server = &http.Server{
@@ -88,6 +94,39 @@ func writeJSON(w http.ResponseWriter, statusCode int, payload any) {
 
 func (ws *WebServer) handleHealth(w http.ResponseWriter, r *http.Request) {
 	writeJSON(w, http.StatusOK, map[string]string{"status": "ok"})
+}
+
+func (ws *WebServer) handlePair(w http.ResponseWriter, r *http.Request) {
+	if ws.pairFunc == nil {
+		writeJSON(w, http.StatusServiceUnavailable, map[string]string{"error": "pairing handler unavailable"})
+		return
+	}
+
+	var req struct {
+		SKI  string `json:"ski"`
+		Name string `json:"name"`
+	}
+	if err := json.NewDecoder(http.MaxBytesReader(w, r.Body, 4096)).Decode(&req); err != nil {
+		writeJSON(w, http.StatusBadRequest, map[string]string{"error": "invalid JSON body"})
+		return
+	}
+
+	normalizedSKI := strings.ToLower(strings.ReplaceAll(strings.TrimSpace(req.SKI), " ", ""))
+	if normalizedSKI == "" {
+		writeJSON(w, http.StatusBadRequest, map[string]string{"error": "ski is required"})
+		return
+	}
+
+	if err := ws.pairFunc(normalizedSKI, strings.TrimSpace(req.Name)); err != nil {
+		ws.logger.Warnf("web", "Failed to initiate pairing for %s: %v", normalizedSKI, err)
+		writeJSON(w, http.StatusBadRequest, map[string]string{"error": err.Error()})
+		return
+	}
+
+	writeJSON(w, http.StatusOK, map[string]string{
+		"status": "pairing_initiated",
+		"ski":    normalizedSKI,
+	})
 }
 
 func (ws *WebServer) handleStatus(w http.ResponseWriter, r *http.Request) {

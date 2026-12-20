@@ -58,6 +58,8 @@ export default function App() {
   const [statusError, setStatusError] = useState('');
   const [copied, setCopied] = useState(false);
   const [copiedName, setCopiedName] = useState(false);
+  const [pairingBusySki, setPairingBusySki] = useState('');
+  const [pairFeedback, setPairFeedback] = useState(null);
   const [activeTab, setActiveTab] = useState(() =>
     window.location.hash === '#guide' ? 'guide' : 'dashboard'
   );
@@ -213,6 +215,37 @@ export default function App() {
   const handleCopySKI = () => copyToClipboard(status?.eebus?.ski || '', setCopied);
   const handleCopyDeviceName = () =>
     copyToClipboard(status?.eebus?.device_name || 'PowerFlowCharger', setCopiedName);
+
+  const handlePairService = async (svc) => {
+    if (!svc?.ski) return;
+    const ski = String(svc.ski).toLowerCase();
+    setPairingBusySki(ski);
+    setPairFeedback(null);
+    try {
+      const res = await fetch('./api/eebus/pair', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ ski: svc.ski, name: svc.name || '' }),
+      });
+      const payload = await res.json().catch(() => ({}));
+      if (!res.ok) {
+        throw new Error(payload.error || `HTTP ${res.status}`);
+      }
+      setPairFeedback({
+        ok: true,
+        ski,
+        text: `Pairing initiated for ${svc.name || ski.slice(0, 12)} — approve on Victron GX if prompted and check live logs.`,
+      });
+    } catch (err) {
+      setPairFeedback({
+        ok: false,
+        ski,
+        text: err instanceof Error ? err.message : 'Failed to initiate pairing',
+      });
+    } finally {
+      setPairingBusySki('');
+    }
+  };
 
   const handleClearLogs = () => {
     setLogs([]);
@@ -409,6 +442,47 @@ export default function App() {
                     <span className="mono">{peer.ship_id || peer.ski.slice(0, 12)}</span>
                   </div>
                 ))}
+              </div>
+            )}
+
+            {Array.isArray(eebus.discovered_services) && eebus.discovered_services.length > 0 && (
+              <div className="discovered-section" aria-label="Discovered EEBUS Devices">
+                <div className="section-label">Discovered EEBUS Devices (mDNS)</div>
+                <div className="discovered-list">
+                  {eebus.discovered_services.map((svc) => {
+                    const skiKey = String(svc.ski || '').toLowerCase();
+                    const isConnected = (eebus.connected_peers || []).some(
+                      (peer) => String(peer.ski || '').toLowerCase() === skiKey && peer.connected
+                    );
+                    const isBusy = pairingBusySki === skiKey;
+                    return (
+                      <div className="discovered-row" key={svc.ski || svc.name}>
+                        <div className="discovered-info">
+                          <div className="discovered-name">
+                            <strong>{svc.name || 'Unknown EEBUS Device'}</strong>
+                            <span className="discovered-meta">
+                              {[svc.brand, svc.model, svc.type].filter(Boolean).join(' · ') || 'EEBUS peer'}
+                            </span>
+                          </div>
+                          <code className="discovered-ski">{svc.ski || '—'}</code>
+                        </div>
+                        <button
+                          type="button"
+                          className={`btn btn-sm ${isConnected ? 'btn-copied' : ''}`}
+                          onClick={() => handlePairService(svc)}
+                          disabled={!svc.ski || isBusy}
+                        >
+                          {isBusy ? 'Connecting…' : isConnected ? 'Connected' : 'Pair / Connect'}
+                        </button>
+                      </div>
+                    );
+                  })}
+                </div>
+                {pairFeedback && (
+                  <div className={`pair-feedback ${pairFeedback.ok ? 'pair-feedback-ok' : 'pair-feedback-err'}`}>
+                    {pairFeedback.text}
+                  </div>
+                )}
               </div>
             )}
           </section>

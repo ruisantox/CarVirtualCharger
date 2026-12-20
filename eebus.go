@@ -344,6 +344,33 @@ func (b *EEBUSBridge) MDNSServiceName() string {
 	return b.mdnsServiceName
 }
 
+// PairRemoteService initiates an outbound SHIP pairing/connection attempt to a
+// remote EEBUS peer identified by its SKI. Never hold b.mu when calling the hub.
+func (b *EEBUSBridge) PairRemoteService(ski, name string) error {
+	normalized := strings.ToLower(strings.ReplaceAll(strings.TrimSpace(ski), " ", ""))
+	if normalized == "" {
+		return errors.New("SKI is required")
+	}
+	if b.svc == nil {
+		return errors.New("EEBUS service is not initialized")
+	}
+
+	b.mu.Lock()
+	existing, known := b.trustedPeers[normalized]
+	b.mu.Unlock()
+
+	var identity shipapi.ServiceIdentity
+	if known {
+		identity = existing
+	} else {
+		identity = shipapi.NewServiceIdentity(normalized, "", strings.TrimSpace(name))
+	}
+
+	b.logger.Infof("eebus", "Initiating outbound SHIP pairing/connection to %s", identity.String())
+	b.svc.RegisterRemoteService(identity)
+	return nil
+}
+
 func (b *EEBUSBridge) Start() error {
 	if err := b.svc.Start(); err != nil {
 		return err

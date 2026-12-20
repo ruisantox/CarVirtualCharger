@@ -12,7 +12,7 @@ import (
 	"github.com/enbility/spine-go/model"
 )
 
-const appVersion = "1.0.0"
+const appVersion = "1.1.0"
 
 type ServiceMeta struct {
 	Name          string    `json:"name"`
@@ -471,6 +471,7 @@ func main() {
 		bridge.Shutdown()
 		os.Exit(1)
 	}
+	webServer.SetPairHandler(bridge.PairRemoteService)
 	if err := webServer.Start(); err != nil {
 		logger.Errorf("web", "Failed to start web server: %v", err)
 		bridge.Shutdown()
