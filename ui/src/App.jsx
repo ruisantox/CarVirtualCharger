@@ -72,6 +72,13 @@ export default function App() {
   const [oauthCodeInput, setOauthCodeInput] = useState('');
   const [oauthBusy, setOauthBusy] = useState(false);
   const [oauthFeedback, setOauthFeedback] = useState(null);
+  const [selectedCarProvider, setSelectedCarProvider] = useState(() => {
+    try {
+      return window.localStorage.getItem('pfc_car_provider') || 'volvo';
+    } catch {
+      return 'volvo';
+    }
+  });
   const [activeTab, setActiveTab] = useState(() =>
     window.location.hash === '#guide' ? 'guide' : 'dashboard'
   );
@@ -305,15 +312,14 @@ export default function App() {
     setLogs([]);
   };
 
-  const handleToggleCharge = async () => {
-    const nextActive = !Boolean(status?.telemetry?.manual_home_charge);
+  const handleSetCharge = async (nextActive) => {
     setChargeBusy(true);
     setChargeError('');
     try {
       const res = await fetch('./api/charge', {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({ active: nextActive }),
+        body: JSON.stringify({ active: Boolean(nextActive) }),
       });
       const payload = await res.json().catch(() => ({}));
       if (!res.ok) {
@@ -328,6 +334,15 @@ export default function App() {
       setChargeError(err instanceof Error ? err.message : 'Failed to toggle home charge');
     } finally {
       setChargeBusy(false);
+    }
+  };
+
+  const handleCarProviderChange = (provider) => {
+    setSelectedCarProvider(provider);
+    try {
+      window.localStorage.setItem('pfc_car_provider', provider);
+    } catch {
+      // ignore storage errors
     }
   };
 
@@ -653,20 +668,26 @@ export default function App() {
 
           <section className="panel charge-control-bar" aria-label="Home Charging Control">
             <div className="charge-control-info">
-              <div className="section-label">Home Charging &amp; Controller Mode</div>
+              <div className="section-label">Home Session (No GPS) &amp; Controller Mode</div>
               <div className="charge-control-title-row">
                 <strong>
-                  {telemetry.manual_home_charge
-                    ? 'Home Charging Active'
-                    : 'Not Charging at Home'}
+                  {telemetry.home_charging_active
+                    ? 'Charging at Home'
+                    : telemetry.manual_home_charge
+                      ? 'At Home (Paused / Waiting)'
+                      : 'Not Marked at Home'}
                 </strong>
                 <span
                   className={`status-badge ${
-                    telemetry.manual_home_charge ? 'badge-ok' : 'badge-muted'
+                    telemetry.home_charging_active
+                      ? 'badge-ok'
+                      : telemetry.manual_home_charge
+                        ? 'badge-info'
+                        : 'badge-muted'
                   }`}
                 >
                   <span className="dot" />
-                  <span>{telemetry.manual_home_charge ? 'At Home' : 'Standby'}</span>
+                  <span>{telemetry.manual_home_charge ? 'At Home: ON' : 'At Home: OFF'}</span>
                 </span>
                 <span
                   className={`status-badge ${
@@ -675,34 +696,49 @@ export default function App() {
                 >
                   <span className="dot" />
                   <span>
-                    {victronControlEnabled ? 'Victron ESS Control: ON' : 'External Controller Mode'}
+                    {victronControlEnabled ? 'Victron ESS Control: ON' : 'External Controlled'}
                   </span>
                 </span>
               </div>
               <p className="charge-control-desc">
-                Press <strong>Charge</strong> when plugged in at home. Toggle{' '}
-                <strong>Victron ESS Control</strong> off if another controller manages your car.
+                Press <strong>Charge</strong> when plugged in at home (no GPS needed). If an
+                external controller pauses charging, the home session stays armed until you press{' '}
+                <strong>Off</strong>. Victron GX always sees the charger regardless of mode.
               </p>
-              {telemetry.last_victron_command_note && (
-                <span className="charge-control-note">{telemetry.last_victron_command_note}</span>
-              )}
+              <div className="victron-ref-box">
+                <strong>Victron ESS Reference:</strong>{' '}
+                {victronControlEnabled
+                  ? 'Victron ESS control enabled — monitoring Car API (read-only on Volvo Energy API v2).'
+                  : 'Default is External Controlled (e.g. Frank Energie). '}
+                {typeof telemetry.last_victron_limit_w === 'number'
+                  ? `Last GX limit: ${Math.round(telemetry.last_victron_limit_w)} W.`
+                  : 'When enabled in the future, Victron ESS would send power/current limits (0 W to pause, min–max W to charge).'}
+                {telemetry.last_victron_command_note ? ` ${telemetry.last_victron_command_note}` : ''}
+              </div>
               {chargeError && <span className="poll-error">{chargeError}</span>}
               {victronCtrlError && <span className="poll-error">{victronCtrlError}</span>}
             </div>
             <div className="charge-control-actions">
-              <button
-                type="button"
-                id="charge-session-button"
-                className={`btn btn-charge ${telemetry.manual_home_charge ? 'btn-charge-active' : ''}`}
-                onClick={handleToggleCharge}
-                disabled={chargeBusy}
-              >
-                {chargeBusy
-                  ? 'Updating…'
-                  : telemetry.manual_home_charge
-                    ? 'Stop Charge Session'
-                    : 'Charge'}
-              </button>
+              <div className="charge-btn-pair">
+                <button
+                  type="button"
+                  id="charge-on-button"
+                  className={`btn btn-charge ${telemetry.manual_home_charge ? 'btn-charge-active' : ''}`}
+                  onClick={() => handleSetCharge(true)}
+                  disabled={chargeBusy || Boolean(telemetry.manual_home_charge)}
+                >
+                  {chargeBusy && !telemetry.manual_home_charge ? 'Updating…' : 'Charge'}
+                </button>
+                <button
+                  type="button"
+                  id="charge-off-button"
+                  className={`btn btn-charge-off ${!telemetry.manual_home_charge ? 'btn-charge-off-active' : ''}`}
+                  onClick={() => handleSetCharge(false)}
+                  disabled={chargeBusy || !telemetry.manual_home_charge}
+                >
+                  {chargeBusy && telemetry.manual_home_charge ? 'Updating…' : 'Off'}
+                </button>
+              </div>
               <button
                 type="button"
                 id="victron-control-button"
@@ -713,8 +749,8 @@ export default function App() {
                 {victronCtrlBusy
                   ? 'Updating…'
                   : victronControlEnabled
-                    ? 'Victron ESS Control: ON'
-                    : 'Victron ESS Control: OFF'}
+                    ? 'Controller: Victron ESS'
+                    : 'Controller: External (Default)'}
               </button>
             </div>
           </section>
@@ -835,105 +871,143 @@ export default function App() {
             </article>
           </section>
 
-          <section className="panel oauth-panel" aria-label="Car OAuth2 Setup Helper">
+          <section className="panel oauth-panel" aria-label="Car Account Setup">
             <div className="log-toolbar">
               <div className="log-toolbar-left">
-                <span className="log-toolbar-title">Car Account Setup (Volvo OAuth2)</span>
-                <span
-                  className={`status-badge ${
-                    oauthStatus?.configured
-                      ? 'badge-ok'
-                      : oauthStatus?.has_client_creds
-                        ? 'badge-warn'
-                        : 'badge-muted'
-                  }`}
+                <span className="log-toolbar-title">Car Account Setup</span>
+                <select
+                  id="car-provider-select"
+                  className="select-input"
+                  aria-label="Select car brand"
+                  value={selectedCarProvider}
+                  onChange={(e) => handleCarProviderChange(e.target.value)}
                 >
-                  <span className="dot" />
-                  <span>
-                    {oauthStatus?.configured
-                      ? 'Connected'
-                      : oauthStatus?.has_client_creds
-                        ? 'Login Needed'
-                        : 'Add Client ID/Secret in HA'}
+                  <option value="volvo">Volvo (Ready)</option>
+                  <option value="tesla">Tesla (Experimental)</option>
+                </select>
+                {selectedCarProvider === 'volvo' ? (
+                  <span
+                    className={`status-badge ${
+                      oauthStatus?.configured
+                        ? 'badge-ok'
+                        : oauthStatus?.has_client_creds
+                          ? 'badge-warn'
+                          : 'badge-muted'
+                    }`}
+                  >
+                    <span className="dot" />
+                    <span>
+                      {oauthStatus?.configured
+                        ? 'Connected'
+                        : oauthStatus?.has_client_creds
+                          ? 'Login Needed'
+                          : 'Add Client ID/Secret in HA'}
+                    </span>
                   </span>
-                </span>
+                ) : (
+                  <span className="status-badge badge-warn">
+                    <span className="dot" />
+                    <span>Experimental Preview</span>
+                  </span>
+                )}
               </div>
-              {oauthStatus?.token_expires_at && (
+              {selectedCarProvider === 'volvo' && oauthStatus?.token_expires_at && (
                 <span className="oauth-meta">
                   Access token expires {formatTime(oauthStatus.token_expires_at)}
                   {oauthStatus.has_refresh_token ? ' · Refresh token saved' : ''}
                 </span>
               )}
             </div>
-            <p className="charge-control-desc">
-              Configure <code>volvo_vin</code>, <code>volvo_api_key</code>,{' '}
-              <code>volvo_client_id</code>, and <code>volvo_client_secret</code> in Home Assistant
-              Configuration, then connect your Volvo ID right here (no curl needed).
-            </p>
-            <div className="oauth-grid">
-              <div className="oauth-field">
-                <label htmlFor="oauth-redirect-uri">Redirect URI (must match Volvo Developer Portal)</label>
-                <div className="oauth-input-row">
-                  <input
-                    id="oauth-redirect-uri"
-                    type="text"
-                    className="text-input oauth-input"
-                    value={oauthRedirectUri}
-                    onChange={(e) => setOauthRedirectUri(e.target.value)}
-                    placeholder="http://localhost:8099/callback"
-                  />
-                  <button
-                    type="button"
-                    className="btn btn-sm"
-                    onClick={handleGenerateOAuthUrl}
-                    disabled={oauthBusy || !oauthStatus?.has_client_creds}
-                  >
-                    Generate Login Link
-                  </button>
+
+            {selectedCarProvider === 'volvo' ? (
+              <>
+                <p className="charge-control-desc">
+                  In Home Assistant Configuration, set <code>enable_volvo: true</code>,{' '}
+                  <code>volvo_vin</code>, <code>volvo_api_key</code>,{' '}
+                  <code>volvo_client_id</code>, and <code>volvo_client_secret</code> (leave{' '}
+                  <code>volvo_refresh_token</code> blank), then connect your Volvo ID below.
+                </p>
+                <div className="oauth-grid">
+                  <div className="oauth-field">
+                    <label htmlFor="oauth-redirect-uri">Redirect URI (must match Volvo Developer Portal)</label>
+                    <div className="oauth-input-row">
+                      <input
+                        id="oauth-redirect-uri"
+                        type="text"
+                        className="text-input oauth-input"
+                        value={oauthRedirectUri}
+                        onChange={(e) => setOauthRedirectUri(e.target.value)}
+                        placeholder="http://localhost:8099/callback"
+                      />
+                      <button
+                        type="button"
+                        className="btn btn-sm"
+                        onClick={handleGenerateOAuthUrl}
+                        disabled={oauthBusy || !oauthStatus?.has_client_creds}
+                      >
+                        Generate Login Link
+                      </button>
+                    </div>
+                  </div>
+                  {oauthAuthUrl && (
+                    <div className="oauth-link-row">
+                      <a
+                        href={oauthAuthUrl}
+                        target="_blank"
+                        rel="noreferrer"
+                        className="btn btn-sm btn-ctrl-on"
+                      >
+                        Open Volvo Login ↗
+                      </a>
+                      <span className="oauth-meta">
+                        After signing in, copy the full URL from your browser address bar and paste it below.
+                      </span>
+                    </div>
+                  )}
+                  <div className="oauth-field">
+                    <label htmlFor="oauth-code-input">Redirected Callback URL or Authorization Code</label>
+                    <div className="oauth-input-row">
+                      <input
+                        id="oauth-code-input"
+                        type="text"
+                        className="text-input oauth-input"
+                        value={oauthCodeInput}
+                        onChange={(e) => setOauthCodeInput(e.target.value)}
+                        placeholder="Paste http://localhost:8099/callback?code=...&state=..."
+                      />
+                      <button
+                        type="button"
+                        className="btn btn-sm btn-charge-active"
+                        onClick={handleExchangeOAuthCode}
+                        disabled={oauthBusy || !oauthCodeInput.trim() || !oauthStatus?.has_client_creds}
+                      >
+                        {oauthBusy ? 'Connecting…' : 'Connect Car Account'}
+                      </button>
+                    </div>
+                  </div>
+                  {oauthFeedback && (
+                    <div className={`pair-feedback ${oauthFeedback.ok ? 'pair-feedback-ok' : 'pair-feedback-err'}`}>
+                      {oauthFeedback.text}
+                    </div>
+                  )}
                 </div>
+              </>
+            ) : (
+              <div className="oauth-experimental-box">
+                <p className="charge-control-desc">
+                  <strong>Tesla (Experimental)</strong> — UI preview only; backend adapter is not
+                  active yet. When enabled, connecting Tesla via the official{' '}
+                  <strong>Tesla Fleet API</strong> will require:
+                </p>
+                <ul className="oauth-req-list">
+                  <li><code>TESLA_VIN</code> — Your vehicle VIN</li>
+                  <li><code>TESLA_CLIENT_ID</code> &amp; <code>TESLA_CLIENT_SECRET</code> — From Tesla Developer Portal</li>
+                  <li><code>TESLA_REGION</code> — Regional Fleet API endpoint (<code>eu</code> / <code>na</code> / <code>ap</code>)</li>
+                  <li>OAuth2 scopes: <code>openid offline_access vehicle_device_data vehicle_charging_cmds</code></li>
+                  <li>Virtual key paired to the vehicle (required by Tesla for charge start/stop &amp; amp commands)</li>
+                </ul>
               </div>
-              {oauthAuthUrl && (
-                <div className="oauth-link-row">
-                  <a
-                    href={oauthAuthUrl}
-                    target="_blank"
-                    rel="noreferrer"
-                    className="btn btn-sm btn-ctrl-on"
-                  >
-                    Open Volvo Login ↗
-                  </a>
-                  <span className="oauth-meta">
-                    After signing in, copy the full URL from your browser address bar and paste it below.
-                  </span>
-                </div>
-              )}
-              <div className="oauth-field">
-                <label htmlFor="oauth-code-input">Redirected Callback URL or Authorization Code</label>
-                <div className="oauth-input-row">
-                  <input
-                    id="oauth-code-input"
-                    type="text"
-                    className="text-input oauth-input"
-                    value={oauthCodeInput}
-                    onChange={(e) => setOauthCodeInput(e.target.value)}
-                    placeholder="Paste http://localhost:8099/callback?code=...&state=..."
-                  />
-                  <button
-                    type="button"
-                    className="btn btn-sm btn-charge-active"
-                    onClick={handleExchangeOAuthCode}
-                    disabled={oauthBusy || !oauthCodeInput.trim() || !oauthStatus?.has_client_creds}
-                  >
-                    {oauthBusy ? 'Connecting…' : 'Connect Car Account'}
-                  </button>
-                </div>
-              </div>
-              {oauthFeedback && (
-                <div className={`pair-feedback ${oauthFeedback.ok ? 'pair-feedback-ok' : 'pair-feedback-err'}`}>
-                  {oauthFeedback.text}
-                </div>
-              )}
-            </div>
+            )}
           </section>
 
           <section className="panel sessions-panel" aria-label="Charging Sessions">

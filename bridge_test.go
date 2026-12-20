@@ -491,6 +491,42 @@ func TestTelemetryFusionAndPublicChargerFiltering(t *testing.T) {
 	if tel.Mode != "shelly_only" || !tel.HomeChargingActive || tel.PowerW != 3600 {
 		t.Fatalf("unexpected shelly_only telemetry: %+v", tel)
 	}
+
+	// 4. Car-only mode (no GPS): Charge/Off button marks home session;
+	// external pause keeps home session armed until user presses Off.
+	cfgCar := testBaseConfig(t)
+	cfgCar.EnableVolvo = true
+	stateCar := NewAppState(cfgCar)
+	stateCar.SetPhase2Status(true, true, "running", "active")
+
+	tel = stateCar.UpdateVolvo(VolvoState{
+		Available:               true,
+		ChargerConnectionStatus: "CONNECTED",
+		ChargingStatus:          "CHARGING",
+		ChargingType:            "AC",
+		BatteryChargeLevel:      &soc,
+	})
+	if tel.HomeChargingActive || !tel.PublicChargerIgnored || tel.OperatingState != model.DeviceDiagnosisOperatingStateTypeStandby {
+		t.Fatalf("expected charging without Charge button to stay Standby/away, got: %+v", tel)
+	}
+	tel = stateCar.SetManualHomeCharge(true)
+	if !tel.HomeChargingActive || tel.OperatingState != model.DeviceDiagnosisOperatingStateTypeNormalOperation {
+		t.Fatalf("expected Charge button + CHARGING to mark HomeChargingActive, got: %+v", tel)
+	}
+	tel = stateCar.UpdateVolvo(VolvoState{
+		Available:               true,
+		ChargerConnectionStatus: "CONNECTED",
+		ChargingStatus:          "IDLE",
+		ChargingType:            "AC",
+		BatteryChargeLevel:      &soc,
+	})
+	if !tel.ManualHomeCharge || tel.HomeChargingActive || tel.OperatingState != model.DeviceDiagnosisOperatingStateTypeStandby {
+		t.Fatalf("expected external pause to keep ManualHomeCharge armed in Standby, got: %+v", tel)
+	}
+	tel = stateCar.SetManualHomeCharge(false)
+	if tel.ManualHomeCharge || tel.HomeChargingActive {
+		t.Fatalf("expected Off button to clear home session, got: %+v", tel)
+	}
 }
 
 func TestWebServerEndpointsAndSSE(t *testing.T) {

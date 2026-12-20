@@ -12,7 +12,7 @@ import (
 	"github.com/enbility/spine-go/model"
 )
 
-const appVersion = "1.4.1"
+const appVersion = "1.5.0"
 
 type ServiceMeta struct {
 	Name          string    `json:"name"`
@@ -516,14 +516,39 @@ func (s *AppState) recomputeLocked() BridgeTelemetry {
 		t.Mode = "volvo_only"
 		t.CarConnected = volvoPlugged
 		t.CarCharging = volvoCharging
-		t.HomeChargingActive = volvoCharging
-		if volvoCharging {
-			t.OperatingState = model.DeviceDiagnosisOperatingStateTypeNormalOperation
-			t.OperatingLabel = "Charging (Volvo API)"
-		} else if volvoPlugged {
+		if s.manualHomeCharge {
+			t.CarConnected = true
+			t.PublicChargerIgnored = false
+			if !s.volvoState.Available {
+				// No fresh Car API state yet: trust the user's manual Charge toggle
+				t.HomeChargingActive = true
+				t.CarCharging = true
+				t.OperatingState = model.DeviceDiagnosisOperatingStateTypeNormalOperation
+				t.OperatingLabel = "Charging (Home Session)"
+			} else if volvoCharging {
+				t.HomeChargingActive = true
+				t.CarCharging = true
+				t.OperatingState = model.DeviceDiagnosisOperatingStateTypeNormalOperation
+				t.OperatingLabel = "Charging (Home · Car API)"
+			} else {
+				// Stay armed at home when paused/idle — an external controller may
+				// be pausing charging, so only pressing Off ends the home session.
+				t.HomeChargingActive = false
+				t.CarCharging = false
+				t.OperatingState = model.DeviceDiagnosisOperatingStateTypeStandby
+				t.OperatingLabel = "Paused / Waiting (At Home)"
+			}
+		} else if volvoCharging {
+			t.HomeChargingActive = false
+			t.PublicChargerIgnored = true
 			t.OperatingState = model.DeviceDiagnosisOperatingStateTypeStandby
-			t.OperatingLabel = "Standby (Car Plugged)"
+			t.OperatingLabel = "Charging Away (Press Charge if Home)"
+		} else if volvoPlugged {
+			t.HomeChargingActive = false
+			t.OperatingState = model.DeviceDiagnosisOperatingStateTypeStandby
+			t.OperatingLabel = "Plugged (Press Charge if Home)"
 		} else {
+			t.HomeChargingActive = false
 			t.OperatingState = model.DeviceDiagnosisOperatingStateTypeStandby
 			t.OperatingLabel = "Standby"
 		}
@@ -556,7 +581,7 @@ func (s *AppState) recomputeLocked() BridgeTelemetry {
 		}
 	}
 
-	if s.manualHomeCharge && !shellyActivePower {
+	if s.manualHomeCharge && !shellyActivePower && !volvoEnabled {
 		t.HomeChargingActive = true
 		t.CarConnected = true
 		t.CarCharging = true
