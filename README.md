@@ -12,6 +12,16 @@ It announces an EEBUS Charging Station (`EVSE` + `EV` entities) over mDNS (`_shi
 
 ---
 
+## Screenshots
+
+### Dashboard
+![PowerFlowCharger Dashboard](docs/screenshots/dashboard.png)
+
+### How It Works & Pairing Guide
+![PowerFlowCharger Pairing Guide](docs/screenshots/pairing-guide.png)
+
+---
+
 ## Architecture
 
 ```text

@@ -875,4 +875,14 @@ func TestVolvoAdaptivePollingAndOAuthHelper(t *testing.T) {
 	if !ds.Configured || !ds.HasAccessToken || ds.HasRefreshToken {
 		t.Fatalf("expected direct-token configured status, got %+v", ds)
 	}
+	if err := directPoller.ClearTokens(); err != nil {
+		t.Fatalf("ClearTokens failed: %v", err)
+	}
+	dsAfter := directPoller.OAuthStatus()
+	if dsAfter.Configured || dsAfter.HasAccessToken || dsAfter.HasRefreshToken {
+		t.Fatalf("expected cleared OAuth status, got %+v", dsAfter)
+	}
+	if _, err := os.Stat(cfgDirect.VolvoTokenFile()); !os.IsNotExist(err) {
+		t.Fatalf("expected volvo_token.json to be removed, err=%v", err)
+	}
 }

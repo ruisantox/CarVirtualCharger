@@ -478,6 +478,34 @@ export default function App() {
     }
   };
 
+  const handleClearToken = async () => {
+    setOauthBusy(true);
+    setOauthFeedback(null);
+    try {
+      const res = await fetch('./api/volvo/token', { method: 'DELETE' });
+      const payload = await res.json().catch(() => ({}));
+      if (!res.ok) {
+        throw new Error(payload.error || `HTTP ${res.status}`);
+      }
+      if (payload.oauth) setOauthStatus(payload.oauth);
+      setOauthCodeInput('');
+      setOauthAuthUrl('');
+      setOauthState('');
+      setDirectTokenInput('');
+      setOauthFeedback({
+        ok: true,
+        text: 'Stored Volvo tokens cleared from memory and /data/volvo_token.json.',
+      });
+    } catch (err) {
+      setOauthFeedback({
+        ok: false,
+        text: err instanceof Error ? err.message : 'Failed to clear stored tokens',
+      });
+    } finally {
+      setOauthBusy(false);
+    }
+  };
+
   const eebus = status?.eebus || {};
   const telemetry = status?.telemetry || {};
   const modules = status?.modules || {};
@@ -950,6 +978,23 @@ export default function App() {
                         </div>
                       )}
                     </div>
+
+                    {oauthStatus?.configured && (
+                      <div className="oauth-link-row">
+                        <button
+                          type="button"
+                          id="clear-car-token-button"
+                          className="btn btn-sm"
+                          onClick={handleClearToken}
+                          disabled={oauthBusy}
+                        >
+                          {oauthBusy ? 'Clearing…' : 'Disconnect / Clear Token'}
+                        </button>
+                        <span className="oauth-meta">
+                          Removes stored tokens from memory and <code>/data/volvo_token.json</code>.
+                        </span>
+                      </div>
+                    )}
 
                     {oauthFeedback && (
                       <div className={`pair-feedback ${oauthFeedback.ok ? 'pair-feedback-ok' : 'pair-feedback-err'}`}>
@@ -1546,7 +1591,7 @@ export default function App() {
                   </tr>
                   <tr>
                     <td className="mono">volvo_token.json</td>
-                    <td>Latest rotated Volvo OAuth2 tokens</td>
+                    <td>Latest rotated Volvo OAuth2 tokens (0600 permissions, read-only scope)</td>
                   </tr>
                   <tr>
                     <td className="mono">options.json</td>
@@ -1554,6 +1599,13 @@ export default function App() {
                   </tr>
                 </tbody>
               </table>
+              <p className="guide-footnote">
+                <strong>Security tip:</strong> Leave <code>volvo_refresh_token</code> and{' '}
+                <code>volvo_access_token</code> blank in HA Configuration after signing in via OAuth2
+                so tokens are not duplicated in <code>options.json</code>, and enable{' '}
+                <strong>encrypted backups</strong> in Home Assistant to protect <code>/data</code>{' '}
+                at rest.
+              </p>
               <p className="guide-footnote">
                 <strong>Networking note:</strong> Linux Docker (<code>network_mode: host</code>) and
                 Home Assistant OS (<code>host_network: true</code>) support mDNS multicast for

@@ -12,7 +12,7 @@ import (
 	"github.com/enbility/spine-go/model"
 )
 
-const appVersion = "1.7.2"
+const appVersion = "1.7.3"
 
 type ServiceMeta struct {
 	Name          string    `json:"name"`
@@ -728,6 +728,15 @@ func main() {
 			}
 			if cfg.EnableVolvo && cfg.VolvoVIN != "" && cfg.VolvoAPIKey != "" {
 				state.SetPhase2Status(true, true, "starting", "Direct access token saved; polling Car API (Volvo)")
+			}
+			return nil
+		})
+		webServer.SetVolvoTokenClearHandler(func() error {
+			if err := volvoPoller.ClearTokens(); err != nil {
+				return err
+			}
+			if cfg.EnableVolvo && cfg.VolvoVIN != "" && cfg.VolvoAPIKey != "" {
+				state.SetPhase2Status(true, false, "unconfigured", "Disconnected — complete OAuth2 login in the Web UI")
 			}
 			return nil
 		})

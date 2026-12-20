@@ -32,6 +32,7 @@ type WebServer struct {
 	volvoOAuthURLFn    func(redirectURI string) (string, string, error)
 	volvoOAuthExchFn   func(ctx context.Context, code, redirectURI, state string) error
 	volvoTokenSaveFn   func(token string) error
+	volvoTokenClearFn  func() error
 	volvoPollNowFn     func()
 }
 
@@ -41,6 +42,10 @@ func (ws *WebServer) SetVolvoPollNowHandler(fn func()) {
 
 func (ws *WebServer) SetVolvoTokenHandler(fn func(token string) error) {
 	ws.volvoTokenSaveFn = fn
+}
+
+func (ws *WebServer) SetVolvoTokenClearHandler(fn func() error) {
+	ws.volvoTokenClearFn = fn
 }
 
 func (ws *WebServer) SetVolvoOAuthHandlers(
@@ -95,6 +100,7 @@ func NewWebServer(cfg Config, logger *RingLogger, state *AppState) (*WebServer, 
 	mux.HandleFunc("GET /api/volvo/oauth/url", ws.handleVolvoOAuthURL)
 	mux.HandleFunc("POST /api/volvo/oauth/exchange", ws.handleVolvoOAuthExchange)
 	mux.HandleFunc("POST /api/volvo/token", ws.handleVolvoDirectToken)
+	mux.HandleFunc("DELETE /api/volvo/token", ws.handleVolvoClearToken)
 	mux.HandleFunc("POST /api/volvo/poll", ws.handleVolvoPollNow)
 	mux.Handle("/", ws.handleStatic())
 
@@ -339,6 +345,25 @@ func (ws *WebServer) handleVolvoDirectToken(w http.ResponseWriter, r *http.Reque
 	}
 	writeJSON(w, http.StatusOK, map[string]any{
 		"status": "token_saved",
+		"oauth":  status,
+	})
+}
+
+func (ws *WebServer) handleVolvoClearToken(w http.ResponseWriter, r *http.Request) {
+	if ws.volvoTokenClearFn == nil {
+		writeJSON(w, http.StatusServiceUnavailable, map[string]string{"error": "Volvo token handler unavailable"})
+		return
+	}
+	if err := ws.volvoTokenClearFn(); err != nil {
+		writeJSON(w, http.StatusInternalServerError, map[string]string{"error": err.Error()})
+		return
+	}
+	status := VolvoOAuthStatus{}
+	if ws.volvoOAuthStatusFn != nil {
+		status = ws.volvoOAuthStatusFn()
+	}
+	writeJSON(w, http.StatusOK, map[string]any{
+		"status": "cleared",
 		"oauth":  status,
 	})
 }

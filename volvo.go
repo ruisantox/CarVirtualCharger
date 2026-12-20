@@ -244,6 +244,20 @@ func (p *VolvoPoller) SaveDirectAccessToken(rawToken string) error {
 	return nil
 }
 
+// ClearTokens removes persisted volvo_token.json and clears in-memory OAuth2/access tokens.
+func (p *VolvoPoller) ClearTokens() error {
+	p.mu.Lock()
+	p.tokens = volvoTokenFile{}
+	p.pendingStates = make(map[string]pendingOAuthSession)
+	p.mu.Unlock()
+
+	if err := os.Remove(p.cfg.VolvoTokenFile()); err != nil && !errors.Is(err, os.ErrNotExist) {
+		return fmt.Errorf("remove Volvo token file: %w", err)
+	}
+	p.logger.Infof("volvo", "Cleared stored Volvo tokens (memory and volvo_token.json)")
+	return nil
+}
+
 // BuildOAuthAuthURL generates the Volvo Keycloak authorization URL and stores a
 // short-lived CSRF state nonce.
 func (p *VolvoPoller) BuildOAuthAuthURL(redirectURI string) (string, string, error) {
