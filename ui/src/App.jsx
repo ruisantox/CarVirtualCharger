@@ -530,7 +530,7 @@ export default function App() {
         <div className="brand-block">
           <h1>PowerFlowCharger</h1>
           <p className="brand-subtitle">
-            EEBUS Virtual EVSE Bridge for Victron GX (Venus OS v3.80+)
+            EEBUS Virtual EVSE Bridge for EEBUS EMS (e.g. Victron GX)
           </p>
         </div>
 
@@ -540,11 +540,11 @@ export default function App() {
           </div>
           <div className={`phase-chip ${phaseChipClass(phase1)}`} title={phase1?.detail || ''}>
             <span className="dot" />
-            <span>P1 EEBUS: {phase1?.status || 'starting'}</span>
+            <span>EEBUS: {phase1?.status || 'starting'}</span>
           </div>
           <div className={`phase-chip ${phaseChipClass(phase2)}`} title={phase2?.detail || ''}>
             <span className="dot" />
-            <span>P2 Car (Volvo): {phase2?.status || 'disabled'}</span>
+            <span>Car (Volvo): {phase2?.status || 'disabled'}</span>
           </div>
         </div>
       </header>
@@ -581,9 +581,9 @@ export default function App() {
           <section className="panel pairing-card" aria-label="EEBUS Pairing">
             <div className="pairing-top">
               <div className="pairing-main">
-                <div className="section-label">Phase 1 · EEBUS SHIP / SPINE Endpoint</div>
+                <div className="section-label">EEBUS SHIP / SPINE Endpoint</div>
                 <div className="pairing-title-row">
-                  <h2 className="pairing-title">Victron GX Pairing &amp; SKI</h2>
+                  <h2 className="pairing-title">EEBUS EMS Pairing &amp; SKI</h2>
                   <span
                     id="victron-pairing-badge"
                     className={`status-badge ${pairingBadgeClass(eebus.pairing_state)}`}
@@ -593,8 +593,8 @@ export default function App() {
                   </span>
                 </div>
 
-                <div className="device-identity-callout" aria-label="Device name advertised to Victron GX">
-                  <div className="callout-label">Look for this device in Victron GX (Settings → EEBUS)</div>
+                <div className="device-identity-callout" aria-label="Device name advertised to EEBUS EMS">
+                  <div className="callout-label">Look for this device in your EEBUS EMS (e.g. Victron GX → Settings → EEBUS)</div>
                   <div className="callout-row">
                     <div className="callout-name-group">
                       <span className="callout-device-name" id="eebus-device-name">
@@ -1453,11 +1453,11 @@ export default function App() {
           <section className="panel guide-card">
             <div className="section-label">Architecture Overview</div>
             <h2>How PowerFlowCharger Works</h2>
-            <div className="flow-diagram" role="img" aria-label="Telemetry pipeline from Car API and manual Charge button through EEBUS bridge to Victron GX">
+            <div className="flow-diagram" role="img" aria-label="Telemetry pipeline from Car API and manual Charge button through EEBUS bridge to EEBUS EMS">
               <div className="flow-stack">
                 <div className="flow-node">
-                  <div className="flow-node-title">Phase 2 · Car API (Volvo)</div>
-                  <div className="flow-node-sub">60s poll · Plugged, Status, SoC %</div>
+                  <div className="flow-node-title">Car API (Volvo)</div>
+                  <div className="flow-node-sub">Adaptive poll · Plugged, Status, SoC %</div>
                 </div>
                 <div className="flow-node">
                   <div className="flow-node-title">Home Charge Button</div>
@@ -1471,44 +1471,43 @@ export default function App() {
               </div>
               <div className="flow-arrow" aria-hidden="true">→</div>
               <div className="flow-node">
-                <div className="flow-node-title">Phase 1 · EEBUS SHIP/SPINE</div>
+                <div className="flow-node-title">EEBUS SHIP/SPINE</div>
                 <div className="flow-node-sub">TLS WebSocket :{eebus.port || 4712}</div>
               </div>
               <div className="flow-arrow" aria-hidden="true">→</div>
               <div className="flow-node">
-                <div className="flow-node-title">Victron GX / VRM</div>
-                <div className="flow-node-sub">EVSE + EV live readout</div>
+                <div className="flow-node-title">EEBUS EMS</div>
+                <div className="flow-node-sub">e.g. Victron GX / VRM</div>
               </div>
             </div>
 
             <div className="guide-grid">
               <article className="guide-subcard">
-                <div className="guide-subcard-title">Phase 1 · EEBUS Core (Always Active)</div>
+                <div className="guide-subcard-title">EEBUS EVSE Core (Always Active)</div>
                 <p>
                   Generates and persists an ECDSA P-256 certificate in <code>/data</code> so your
                   SKI never changes across restarts. Announces an <code>EVSE</code> entity (
                   <code>[1]</code>: <code>EVSECC</code>, <code>MPC</code>) and an <code>EV</code>{' '}
                   entity (<code>[1,1]</code>: <code>EVCC</code>, <code>EVCEM</code>,{' '}
-                  <code>EVSOC</code>). When no car module is enabled, it cleanly reports{' '}
+                  <code>EVSOC</code>). When no car module is enabled, it stays visible and reports{' '}
                   <strong>Standby / 0 W</strong> so pairing can be verified immediately.
                 </p>
               </article>
               <article className="guide-subcard">
-                <div className="guide-subcard-title">Phase 2 · Car API — Volvo (Optional)</div>
+                <div className="guide-subcard-title">Car API — Volvo (Optional)</div>
                 <p>
-                  Currently implemented for <strong>Volvo Energy API v2</strong>. Polls{' '}
-                  <code>/energy/v2/vehicles/&#123;VIN&#125;/state</code> every 60 seconds for{' '}
-                  <code>chargerConnectionStatus</code>, <code>chargingStatus</code>,{' '}
-                  <code>chargingType</code>, battery SoC %, and range. Rotated OAuth2 refresh tokens
-                  are saved atomically to <code>/data/volvo_token.json</code>.
+                  Currently implemented for <strong>Volvo Energy API v2</strong>. Uses adaptive
+                  polling (<code>60s</code> active / <code>15m</code> idle) for{' '}
+                  <code>chargerConnectionStatus</code>, <code>chargingSystemStatus</code>,{' '}
+                  <code>chargingPower</code>, battery SoC %, target SoC, ETA, and range. Rotated
+                  OAuth2 refresh tokens are saved atomically to <code>/data/volvo_token.json</code>.
                 </p>
               </article>
               <article className="guide-subcard">
                 <div className="guide-subcard-title">Home Charging Session Button</div>
                 <p>
-                  Plug in your car, start charging, and press <strong>Charge</strong> on the
-                  Dashboard to start a home charging session. Press{' '}
-                  <strong>Stop Charge Session</strong> when finished to return to Standby.
+                  Plug in your car and press <strong>Charge</strong> on the Dashboard to mark a home
+                  charging session. Press <strong>Off</strong> when finished to return to Standby.
                 </p>
               </article>
             </div>

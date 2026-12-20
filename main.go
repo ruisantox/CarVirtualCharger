@@ -12,7 +12,7 @@ import (
 	"github.com/enbility/spine-go/model"
 )
 
-const appVersion = "1.7.0"
+const appVersion = "1.7.1"
 
 type ServiceMeta struct {
 	Name          string    `json:"name"`
@@ -450,7 +450,7 @@ func (s *AppState) recomputeLocked() BridgeTelemetry {
 
 	t := BridgeTelemetry{
 		OperatingState: model.DeviceDiagnosisOperatingStateTypeStandby,
-		OperatingLabel: "Standby (Phase 1 Test Mode)",
+		OperatingLabel: "Standby (Idle)",
 		PhasePowersW:   map[string]float64{"a": 0, "b": 0, "c": 0},
 		PhaseCurrentsA: map[string]float64{"a": 0, "b": 0, "c": 0},
 		PhaseVoltagesV: map[string]float64{"a": 0, "b": 0, "c": 0},
@@ -504,7 +504,7 @@ func (s *AppState) recomputeLocked() BridgeTelemetry {
 	case !volvoEnabled && !shellyEnabled:
 		t.Mode = "phase1_test"
 		t.OperatingState = model.DeviceDiagnosisOperatingStateTypeStandby
-		t.OperatingLabel = "Standby (Phase 1 Test Mode)"
+		t.OperatingLabel = "Standby (Idle)"
 
 	case !volvoEnabled && shellyEnabled:
 		t.Mode = "shelly_only"
@@ -798,14 +798,14 @@ func main() {
 
 	var wg sync.WaitGroup
 
-	// Phase 2: Optional Car API (Volvo Energy API v2) with adaptive polling
+	// Optional Car API (Volvo Energy API v2) with adaptive polling
 	if !cfg.EnableVolvo {
-		logger.Infof("volvo", "Phase 2 Car (Volvo) module disabled (ENABLE_VOLVO=false)")
+		logger.Infof("volvo", "Car (Volvo) module disabled (ENABLE_VOLVO=false)")
 		state.SetPhase2Status(false, false, "disabled", "disabled (ENABLE_VOLVO=false)")
 	} else if volvoPoller == nil {
 		state.SetPhase2Status(true, false, "error", "Failed to initialize Volvo poller")
 	} else if volvoOK, volvoReason := cfg.VolvoConfigured(); !volvoOK && cfg.VolvoVIN != "" && cfg.VolvoAPIKey != "" {
-		logger.Infof("volvo", "Phase 2 Car (Volvo) waiting for Test Access Token or OAuth2 login in Web UI")
+		logger.Infof("volvo", "Car (Volvo) waiting for Test Access Token or OAuth2 login in Web UI")
 		state.SetPhase2Status(true, true, "unconfigured", "Paste a Test Access Token or complete OAuth2 login in the Web UI")
 		wg.Add(1)
 		go func() {
@@ -819,7 +819,7 @@ func main() {
 			})
 		}()
 	} else if !volvoOK {
-		logger.Warnf("volvo", "Phase 2 Car (Volvo) module enabled but unconfigured (%s); degrading gracefully", volvoReason)
+		logger.Warnf("volvo", "Car (Volvo) module enabled but unconfigured (%s); degrading gracefully", volvoReason)
 		state.SetPhase2Status(true, false, "unconfigured", volvoReason)
 	} else {
 		state.SetPhase2Status(true, true, "starting", "Starting Volvo poller")
@@ -836,9 +836,9 @@ func main() {
 		}()
 	}
 
-	// Phase 3: Optional Shelly Pro 3EM
+	// Legacy/optional power meter poller (hidden from UI & docs)
 	if shellyOK, shellyReason := cfg.ShellyConfigured(); !cfg.EnableShelly {
-		logger.Infof("shelly", "Phase 3 Shelly module disabled (ENABLE_SHELLY=false)")
+		logger.Debugf("shelly", "Optional meter module disabled")
 		state.SetPhase3Status(false, false, "disabled", shellyReason)
 	} else if !shellyOK {
 		logger.Warnf("shelly", "Phase 3 Shelly module enabled but unconfigured (%s); degrading gracefully", shellyReason)

@@ -2,15 +2,15 @@
 
 ![PowerFlowCharger logo](logo.png)
 
-A free, self-hosted **NotBurros PowerFlow** virtual EEBUS EVSE bridge (**model `DataEVChargerV1`**) that connects your **Victron GX** directly to **Car Web APIs** over native EEBUS — no Victron EVCS hardware and no VRM Enode subscription required.
+A free, self-hosted **NotBurros PowerFlow** virtual EEBUS EVSE bridge (**model `DataEVChargerV1`**) that connects your **EEBUS EMS** (e.g. **Victron GX**) directly to **Car Web APIs** (e.g. **Volvo**) over native EEBUS — no dedicated EVCS hardware and no paid VRM Enode subscription required.
 
 ## Compatibility
-- **Tested with:** **Victron GX (Venus OS v3.80+)** and **Volvo** (Energy API v2)
-- **Coming soon:** **Tesla** (Fleet API — experimental UI preview already included)
+- **EEBUS EMS:** Tested with **Victron GX (Venus OS v3.80+)**
+- **Car APIs:** Tested with **Volvo** (Energy API v2) · **Coming soon:** **Tesla** (Fleet API — experimental UI preview included)
 
 ## Quick Setup
-1. **Start the add-on** (if `evcc` already uses port `4712`, change `eebus_port` to `4713` under **Configuration**).
-2. **Pair with Victron GX:** Open the Web UI (**Open Web UI** / sidebar), find your Victron GX under **Discovered EEBUS Devices (mDNS)**, and click **Pair / Connect**. Approve **PowerFlowCharger** once under **Settings → Integrations → EEBUS Devices** on the GX.
+1. **Start the add-on** (if another service such as `evcc` already uses port `4712`, change `eebus_port` to `4713` under **Configuration**).
+2. **Pair with your EEBUS EMS (e.g. Victron GX):** Open the Web UI (**Open Web UI** / sidebar), find your EEBUS EMS under **Discovered EEBUS Devices (mDNS)**, and click **Pair / Connect**. Approve **PowerFlowCharger** once in your EMS settings (on Victron GX: **Settings → Integrations → EEBUS Devices**).
 3. **Connect your Car (Volvo):**
    - Under **Configuration**, set `enable_volvo: true`, `volvo_vin`, `volvo_api_key`, `volvo_client_id`, and `volvo_client_secret` (leave `volvo_refresh_token` blank).
    - Restart the add-on, open the Web UI, pick **Volvo** in **Car Account Setup**, click **Generate Login Link → Open Volvo Login**, and paste the redirected callback URL to save your rotating token automatically to `/data/volvo_token.json`.
