@@ -859,6 +859,12 @@ func (b *EEBUSBridge) ApplyTelemetry(t BridgeTelemetry) error {
 			evOpState = model.DeviceDiagnosisOperatingStateTypeFinished
 		case t.HomeChargingActive:
 			evOpState = model.DeviceDiagnosisOperatingStateTypeNormalOperation
+		case t.ManualHomeCharge || t.CarConnected:
+			// Connected / waiting at home -> standby (distinct from unplugged off).
+			evOpState = model.DeviceDiagnosisOperatingStateTypeStandby
+		case t.OperatingState == model.DeviceDiagnosisOperatingStateTypeStandby:
+			// Unplugged / Off -> off (keeps charger always visible on Victron GX).
+			evOpState = model.DeviceDiagnosisOperatingStateTypeOff
 		}
 		b.evDiagnosis.SetLocalOperatingState(evOpState)
 	}
