@@ -757,7 +757,6 @@ func TestConfigOptionsJSONFallback(t *testing.T) {
 		"eebus_device_name": "Garage Volvo Charger",
 		"enable_volvo": true,
 		"volvo_vin": "yv1test1234567890",
-		"volvo_model": "V60",
 		"enable_shelly": true,
 		"shelly_ip": "192.168.1.50",
 		"shelly_single_phase": true
@@ -773,7 +772,7 @@ func TestConfigOptionsJSONFallback(t *testing.T) {
 	if err != nil {
 		t.Fatalf("LoadConfig failed: %v", err)
 	}
-	if cfg.LogLevel != LevelDebug || !cfg.EnableVolvo || cfg.VolvoVIN != "YV1TEST1234567890" || cfg.VolvoModel != "V60" {
+	if cfg.LogLevel != LevelDebug || !cfg.EnableVolvo || cfg.VolvoVIN != "YV1TEST1234567890" {
 		t.Fatalf("unexpected config from options.json: %+v", cfg)
 	}
 	if cfg.EEBUSDeviceName != "Garage Volvo Charger" || cfg.EEBUSModel != "DataEVChargerV1" {
@@ -1133,78 +1132,4 @@ func TestSessionStoreHomeAwayAndCSV(t *testing.T) {
 		t.Fatalf("expected away session to be deleted")
 	}
 }
-
-func TestCarModelAPIAndIdentity(t *testing.T) {
-	cfg := testBaseConfig(t)
-	cfg.EnableVolvo = true
-	cfg.VolvoModel = "XC40"
-	logger := NewRingLogger(LevelInfo)
-	logger.SetOutput(io.Discard)
-
-	state := NewAppState(cfg)
-	initial := state.CurrentTelemetry()
-	if initial.CarBrand != "Volvo" || initial.CarModel != "XC40" || initial.CarName != "Volvo XC40" {
-		t.Fatalf("unexpected initial car identity: brand=%q model=%q name=%q", initial.CarBrand, initial.CarModel, initial.CarName)
-	}
-
-	ws, err := NewWebServer(cfg, logger, state)
-	if err != nil {
-		t.Fatalf("NewWebServer failed: %v", err)
-	}
-	ws.SetCarModelHandler(func(model string) BridgeTelemetry {
-		t := state.SetCarModel(model)
-		if err := saveControlState(cfg.DataDir, state.ControlState()); err != nil {
-			t.OperatingLabel = err.Error()
-		}
-		return t
-	})
-	if err := ws.Start(); err != nil {
-		t.Fatalf("WebServer Start failed: %v", err)
-	}
-	defer func() {
-		ctx, cancel := context.WithTimeout(context.Background(), 2*time.Second)
-		defer cancel()
-		_ = ws.Shutdown(ctx)
-	}()
-
-	baseURL := fmt.Sprintf("http://127.0.0.1:%d", cfg.WebPort)
-	resp, err := http.Post(baseURL+"/api/car/model", "application/json", strings.NewReader(`{"model":"  V60  "}`))
-	if err != nil {
-		t.Fatalf("POST /api/car/model failed: %v", err)
-	}
-	var payload struct {
-		CarBrand  string          `json:"car_brand"`
-		CarModel  string          `json:"car_model"`
-		CarName   string          `json:"car_name"`
-		Telemetry BridgeTelemetry `json:"telemetry"`
-	}
-	if err := json.NewDecoder(resp.Body).Decode(&payload); err != nil {
-		_ = resp.Body.Close()
-		t.Fatalf("decode /api/car/model failed: %v", err)
-	}
-	_ = resp.Body.Close()
-	if resp.StatusCode != http.StatusOK || payload.CarBrand != "Volvo" || payload.CarModel != "V60" || payload.CarName != "Volvo V60" {
-		t.Fatalf("unexpected POST /api/car/model response: status=%d payload=%+v", resp.StatusCode, payload)
-	}
-
-	saved := loadControlState(cfg.DataDir)
-	if saved.CarModel != "V60" {
-		t.Fatalf("expected persisted control_state car_model=V60, got %q", saved.CarModel)
-	}
-
-	statusResp, err := http.Get(baseURL + "/api/status")
-	if err != nil {
-		t.Fatalf("GET /api/status failed: %v", err)
-	}
-	var snap StatusSnapshot
-	if err := json.NewDecoder(statusResp.Body).Decode(&snap); err != nil {
-		_ = statusResp.Body.Close()
-		t.Fatalf("decode /api/status failed: %v", err)
-	}
-	_ = statusResp.Body.Close()
-	if snap.Telemetry.CarBrand != "Volvo" || snap.Telemetry.CarModel != "V60" || snap.Telemetry.CarName != "Volvo V60" {
-		t.Fatalf("unexpected car identity in /api/status: brand=%q model=%q name=%q", snap.Telemetry.CarBrand, snap.Telemetry.CarModel, snap.Telemetry.CarName)
-	}
-}
-
 

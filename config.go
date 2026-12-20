@@ -56,7 +56,6 @@ type Config struct {
 	// Car API: Volvo Energy API v2
 	EnableVolvo       bool
 	VolvoVIN          string
-	VolvoModel        string
 	VolvoAPIKey       string
 	VolvoClientID     string
 	VolvoClientSecret string
@@ -69,7 +68,6 @@ type Config struct {
 	// Car API: Tesla Fleet API
 	EnableTesla       bool
 	TeslaVIN          string
-	TeslaModel        string
 	TeslaClientID     string
 	TeslaClientSecret string
 	TeslaRegion       string
@@ -294,7 +292,6 @@ func LoadConfig() (Config, error) {
 		EEBUSMaxPowerW:        maxPowerW,
 		EnableVolvo:           enableVolvo,
 		VolvoVIN:              strings.ToUpper(src.getString("VOLVO_VIN", "")),
-		VolvoModel:            src.getString("VOLVO_MODEL", ""),
 		VolvoAPIKey:           src.getString("VOLVO_API_KEY", ""),
 		VolvoClientID:         src.getString("VOLVO_CLIENT_ID", ""),
 		VolvoClientSecret:     src.getString("VOLVO_CLIENT_SECRET", ""),
@@ -305,7 +302,6 @@ func LoadConfig() (Config, error) {
 		VolvoPollInterval:     time.Duration(volvoPollSec) * time.Second,
 		EnableTesla:           enableTesla,
 		TeslaVIN:              strings.ToUpper(src.getString("TESLA_VIN", "")),
-		TeslaModel:            src.getString("TESLA_MODEL", ""),
 		TeslaClientID:         src.getString("TESLA_CLIENT_ID", ""),
 		TeslaClientSecret:     src.getString("TESLA_CLIENT_SECRET", ""),
 		TeslaRegion:           teslaRegion,
