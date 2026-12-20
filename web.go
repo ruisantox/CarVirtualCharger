@@ -28,6 +28,7 @@ type WebServer struct {
 	chargeFunc         func(active bool) BridgeTelemetry
 	victronControlFunc func(enabled bool) BridgeTelemetry
 	sessionsFunc       func() []ChargingSession
+	sessionDeleteFunc  func(id string) bool
 	volvoOAuthStatusFn func() VolvoOAuthStatus
 	volvoOAuthURLFn    func(redirectURI string) (string, string, error)
 	volvoOAuthExchFn   func(ctx context.Context, code, redirectURI, state string) error
@@ -102,6 +103,10 @@ func (ws *WebServer) SetSessionsHandler(fn func() []ChargingSession) {
 	ws.sessionsFunc = fn
 }
 
+func (ws *WebServer) SetSessionDeleteHandler(fn func(id string) bool) {
+	ws.sessionDeleteFunc = fn
+}
+
 func NewWebServer(cfg Config, logger *RingLogger, state *AppState) (*WebServer, error) {
 	sub, err := fs.Sub(embeddedUIFS, "ui/dist")
 	if err != nil {
@@ -124,6 +129,7 @@ func NewWebServer(cfg Config, logger *RingLogger, state *AppState) (*WebServer, 
 	mux.HandleFunc("POST /api/charge", ws.handleCharge)
 	mux.HandleFunc("POST /api/control/victron", ws.handleVictronControl)
 	mux.HandleFunc("GET /api/sessions", ws.handleSessions)
+	mux.HandleFunc("DELETE /api/sessions/{id}", ws.handleSessionDelete)
 	mux.HandleFunc("GET /api/volvo/oauth/status", ws.handleVolvoOAuthStatus)
 	mux.HandleFunc("GET /api/volvo/oauth/url", ws.handleVolvoOAuthURL)
 	mux.HandleFunc("POST /api/volvo/oauth/exchange", ws.handleVolvoOAuthExchange)
@@ -291,11 +297,64 @@ func (ws *WebServer) handleVictronControl(w http.ResponseWriter, r *http.Request
 }
 
 func (ws *WebServer) handleSessions(w http.ResponseWriter, r *http.Request) {
-	if ws.sessionsFunc == nil {
-		writeJSON(w, http.StatusOK, []ChargingSession{})
+	list := []ChargingSession{}
+	if ws.sessionsFunc != nil {
+		list = ws.sessionsFunc()
+	}
+
+	q := r.URL.Query()
+	year := 0
+	if rawYear := strings.TrimSpace(q.Get("year")); rawYear != "" {
+		if parsed, err := strconv.Atoi(rawYear); err == nil && parsed > 0 {
+			year = parsed
+		}
+	}
+	month := 0
+	if rawMonth := strings.TrimSpace(q.Get("month")); rawMonth != "" {
+		if parsed, err := strconv.Atoi(rawMonth); err == nil && parsed >= 1 && parsed <= 12 {
+			month = parsed
+		}
+	}
+	location := q.Get("location")
+	filtered := FilterSessions(list, year, month, location)
+
+	if strings.EqualFold(strings.TrimSpace(q.Get("format")), "csv") {
+		csvData := SessionsToCSV(filtered)
+		filename := "charging-sessions.csv"
+		if year > 0 && month > 0 {
+			filename = fmt.Sprintf("charging-sessions-%04d-%02d.csv", year, month)
+		} else if year > 0 {
+			filename = fmt.Sprintf("charging-sessions-%04d.csv", year)
+		}
+		w.Header().Set("Content-Type", "text/csv; charset=utf-8")
+		w.Header().Set("Content-Disposition", fmt.Sprintf(`attachment; filename="%s"`, filename))
+		w.Header().Set("Cache-Control", "no-store")
+		w.WriteHeader(http.StatusOK)
+		_, _ = w.Write(csvData)
 		return
 	}
-	writeJSON(w, http.StatusOK, ws.sessionsFunc())
+
+	writeJSON(w, http.StatusOK, filtered)
+}
+
+func (ws *WebServer) handleSessionDelete(w http.ResponseWriter, r *http.Request) {
+	if ws.sessionDeleteFunc == nil {
+		writeJSON(w, http.StatusServiceUnavailable, map[string]string{"error": "session delete handler unavailable"})
+		return
+	}
+	id := strings.TrimSpace(r.PathValue("id"))
+	if id == "" {
+		writeJSON(w, http.StatusBadRequest, map[string]string{"error": "session id is required"})
+		return
+	}
+	if !ws.sessionDeleteFunc(id) {
+		writeJSON(w, http.StatusNotFound, map[string]string{"error": "session not found"})
+		return
+	}
+	writeJSON(w, http.StatusOK, map[string]string{
+		"status": "deleted",
+		"id":     id,
+	})
 }
 
 func (ws *WebServer) handleVolvoOAuthStatus(w http.ResponseWriter, r *http.Request) {

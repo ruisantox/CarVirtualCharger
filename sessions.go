@@ -1,11 +1,15 @@
 package main
 
 import (
+	"bytes"
+	"encoding/csv"
 	"encoding/json"
 	"fmt"
 	"os"
 	"path/filepath"
 	"sort"
+	"strconv"
+	"strings"
 	"sync"
 	"time"
 )
@@ -13,7 +17,7 @@ import (
 const (
 	sessionsFilename     = "sessions.json"
 	controlStateFilename = "control_state.json"
-	maxStoredSessions    = 100
+	maxStoredSessions    = 500
 )
 
 type ChargingSession struct {
@@ -21,19 +25,27 @@ type ChargingSession struct {
 	StartedAt       time.Time  `json:"started_at"`
 	EndedAt         *time.Time `json:"ended_at,omitempty"`
 	DurationSeconds int64      `json:"duration_seconds"`
+	AtHome          bool       `json:"at_home"`
+	Location        string     `json:"location"`
+	Vehicle         string     `json:"vehicle,omitempty"`
+	ChargingType    string     `json:"charging_type,omitempty"`
 	Source          string     `json:"source"`
 	StartSocPercent *float64   `json:"start_soc_percent,omitempty"`
 	EndSocPercent   *float64   `json:"end_soc_percent,omitempty"`
+	StartRangeKm    *int       `json:"start_range_km,omitempty"`
+	EndRangeKm      *int       `json:"end_range_km,omitempty"`
 	PeakPowerW      float64    `json:"peak_power_w"`
+	AvgPowerW       float64    `json:"avg_power_w"`
 	EnergyWh        float64    `json:"energy_wh"`
 	Active          bool       `json:"active"`
 }
 
 type SessionStore struct {
-	mu       sync.Mutex
-	path     string
-	logger   *RingLogger
-	sessions []ChargingSession
+	mu           sync.Mutex
+	path         string
+	logger       *RingLogger
+	vehicleLabel string
+	sessions     []ChargingSession
 
 	lastSampleAt time.Time
 	lastSavedAt  time.Time
@@ -41,11 +53,21 @@ type SessionStore struct {
 
 func NewSessionStore(dataDir string, logger *RingLogger) *SessionStore {
 	s := &SessionStore{
-		path:   filepath.Join(dataDir, sessionsFilename),
-		logger: logger,
+		path:         filepath.Join(dataDir, sessionsFilename),
+		logger:       logger,
+		vehicleLabel: "Car",
 	}
 	s.load()
 	return s
+}
+
+func (s *SessionStore) SetVehicleLabel(label string) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	trimmed := strings.TrimSpace(label)
+	if trimmed != "" {
+		s.vehicleLabel = trimmed
+	}
 }
 
 func (s *SessionStore) load() {
@@ -62,6 +84,18 @@ func (s *SessionStore) load() {
 			s.logger.Warnf("core", "Could not parse %s: %v", s.path, err)
 		}
 		return
+	}
+	// Backfill legacy sessions created before home/away tracking existed.
+	for i := range loaded {
+		if loaded[i].Location == "" {
+			loaded[i].AtHome = true
+			loaded[i].Location = "home"
+		} else {
+			loaded[i].AtHome = loaded[i].Location == "home"
+		}
+		if loaded[i].AvgPowerW == 0 && loaded[i].DurationSeconds > 0 && loaded[i].EnergyWh > 0 {
+			loaded[i].AvgPowerW = loaded[i].EnergyWh / (float64(loaded[i].DurationSeconds) / 3600.0)
+		}
 	}
 	s.sessions = loaded
 }
@@ -83,17 +117,39 @@ func (s *SessionStore) saveLocked(now time.Time) {
 	s.lastSavedAt = now
 }
 
-func sessionSource(t BridgeTelemetry) string {
+func sessionSource(t BridgeTelemetry, atHome bool) string {
+	if !atHome {
+		if t.ChargingType != "" {
+			return "away+" + strings.ToLower(t.ChargingType)
+		}
+		return "away"
+	}
 	switch {
 	case t.ManualHomeCharge && t.LastVolvoPollAt != nil:
-		return "manual+volvo"
+		return "manual+car"
 	case t.ManualHomeCharge:
 		return "manual"
 	case t.Mode == "volvo_only" || t.Mode == "volvo_and_shelly":
-		return "volvo"
+		return "car"
 	default:
 		return "auto"
 	}
+}
+
+func sessionPowerW(t BridgeTelemetry, atHome bool) float64 {
+	if atHome {
+		if t.PowerW > 0 {
+			return t.PowerW
+		}
+		if t.CarPowerW != nil && *t.CarPowerW > 0 {
+			return *t.CarPowerW
+		}
+		return 0
+	}
+	if t.CarPowerW != nil && *t.CarPowerW > 0 {
+		return *t.CarPowerW
+	}
+	return 0
 }
 
 func (s *SessionStore) activeIndexLocked() int {
@@ -105,34 +161,98 @@ func (s *SessionStore) activeIndexLocked() int {
 	return -1
 }
 
-// Update advances the session store with the latest telemetry snapshot and
-// returns the active session ID, duration (seconds), and integrated Wh.
+func updateAvgPower(sess *ChargingSession) {
+	if sess.DurationSeconds > 0 && sess.EnergyWh > 0 {
+		sess.AvgPowerW = sess.EnergyWh / (float64(sess.DurationSeconds) / 3600.0)
+	}
+}
+
+func (s *SessionStore) closeSessionLocked(idx int, t BridgeTelemetry, now time.Time) {
+	sess := &s.sessions[idx]
+	ended := now
+	sess.EndedAt = &ended
+	sess.Active = false
+	if now.After(sess.StartedAt) {
+		sess.DurationSeconds = int64(now.Sub(sess.StartedAt).Seconds())
+	}
+	if t.SocPercent != nil {
+		v := *t.SocPercent
+		sess.EndSocPercent = &v
+	}
+	if t.ElectricRangeKm != nil {
+		v := *t.ElectricRangeKm
+		sess.EndRangeKm = &v
+	}
+	updateAvgPower(sess)
+	s.lastSampleAt = time.Time{}
+	s.saveLocked(now)
+	if s.logger != nil {
+		s.logger.Infof("core", "Closed %s charging session %s (duration=%ds, energy=%.1f Wh)",
+			sess.Location, sess.ID, sess.DurationSeconds, sess.EnergyWh)
+	}
+}
+
+// Update advances the session store with the latest telemetry snapshot.
+// It records BOTH home and away/public charging sessions in /data/sessions.json.
+// Only an active HOME session ID, duration, and Wh are returned so away sessions
+// never leak into home EEBUS/Victron telemetry.
 func (s *SessionStore) Update(t BridgeTelemetry, now time.Time) (string, int64, float64) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
 
 	now = now.UTC()
 	idx := s.activeIndexLocked()
-	dirty := false
 
-	if t.HomeChargingActive {
+	isHome := t.HomeChargingActive
+	isAway := !t.HomeChargingActive && (t.PublicChargerIgnored || t.CarCharging)
+	isCharging := isHome || isAway
+
+	if isCharging {
+		// If location changed (away <-> home) while a session is open, close the old one first.
+		if idx != -1 && s.sessions[idx].AtHome != isHome {
+			s.closeSessionLocked(idx, t, now)
+			idx = -1
+		}
+
+		powerW := sessionPowerW(t, isHome)
+		dirty := false
+
 		if idx == -1 {
-			var startSoc *float64
-			var endSoc *float64
+			location := "away"
+			if isHome {
+				location = "home"
+			}
+			var startSoc, endSoc *float64
 			if t.SocPercent != nil {
-				v1 := *t.SocPercent
-				v2 := *t.SocPercent
+				v1, v2 := *t.SocPercent, *t.SocPercent
 				startSoc = &v1
 				endSoc = &v2
+			}
+			var startRange, endRange *int
+			if t.ElectricRangeKm != nil {
+				r1, r2 := *t.ElectricRangeKm, *t.ElectricRangeKm
+				startRange = &r1
+				endRange = &r2
+			}
+			energyWh := 0.0
+			if isHome {
+				energyWh = t.SessionEnergyWh
 			}
 			sess := ChargingSession{
 				ID:              fmt.Sprintf("sess-%d", now.UnixNano()),
 				StartedAt:       now,
-				Source:          sessionSource(t),
+				AtHome:          isHome,
+				Location:        location,
+				Vehicle:         s.vehicleLabel,
+				ChargingType:    t.ChargingType,
+				Source:          sessionSource(t, isHome),
 				StartSocPercent: startSoc,
 				EndSocPercent:   endSoc,
-				PeakPowerW:      t.PowerW,
-				EnergyWh:        t.SessionEnergyWh,
+				StartRangeKm:    startRange,
+				EndRangeKm:      endRange,
+				PeakPowerW:      powerW,
+				AvgPowerW:       powerW,
+				EnergyWh:        energyWh,
 				Active:          true,
 			}
 			s.sessions = append(s.sessions, sess)
@@ -140,15 +260,22 @@ func (s *SessionStore) Update(t BridgeTelemetry, now time.Time) (string, int64, 
 			s.lastSampleAt = now
 			dirty = true
 			if s.logger != nil {
-				s.logger.Infof("core", "Started charging session %s (source=%s)", sess.ID, sess.Source)
+				s.logger.Infof("core", "Started %s charging session %s (source=%s)", sess.Location, sess.ID, sess.Source)
 			}
 		} else {
 			sess := &s.sessions[idx]
 			if now.After(sess.StartedAt) {
 				sess.DurationSeconds = int64(now.Sub(sess.StartedAt).Seconds())
 			}
-			if t.PowerW > sess.PeakPowerW {
-				sess.PeakPowerW = t.PowerW
+			if sess.ChargingType == "" && t.ChargingType != "" {
+				sess.ChargingType = t.ChargingType
+				dirty = true
+			}
+			if sess.Vehicle == "" && s.vehicleLabel != "" {
+				sess.Vehicle = s.vehicleLabel
+			}
+			if powerW > sess.PeakPowerW {
+				sess.PeakPowerW = powerW
 				dirty = true
 			}
 			if t.SocPercent != nil {
@@ -159,14 +286,23 @@ func (s *SessionStore) Update(t BridgeTelemetry, now time.Time) (string, int64, 
 				}
 				sess.EndSocPercent = &v
 			}
-			if t.SessionEnergyWh > sess.EnergyWh {
+			if t.ElectricRangeKm != nil {
+				v := *t.ElectricRangeKm
+				if sess.StartRangeKm == nil {
+					rv := v
+					sess.StartRangeKm = &rv
+				}
+				sess.EndRangeKm = &v
+			}
+			if isHome && t.SessionEnergyWh > sess.EnergyWh {
 				sess.EnergyWh = t.SessionEnergyWh
-			} else if !s.lastSampleAt.IsZero() && now.After(s.lastSampleAt) && t.PowerW > 0 {
+			} else if !s.lastSampleAt.IsZero() && now.After(s.lastSampleAt) && powerW > 0 {
 				dtHours := now.Sub(s.lastSampleAt).Hours()
 				if dtHours > 0 && dtHours < 1 {
-					sess.EnergyWh += t.PowerW * dtHours
+					sess.EnergyWh += powerW * dtHours
 				}
 			}
+			updateAvgPower(sess)
 			s.lastSampleAt = now
 		}
 
@@ -174,27 +310,14 @@ func (s *SessionStore) Update(t BridgeTelemetry, now time.Time) (string, int64, 
 		if dirty || s.lastSavedAt.IsZero() || now.Sub(s.lastSavedAt) >= 30*time.Second {
 			s.saveLocked(now)
 		}
-		return sess.ID, sess.DurationSeconds, sess.EnergyWh
+		if sess.AtHome {
+			return sess.ID, sess.DurationSeconds, sess.EnergyWh
+		}
+		return "", 0, 0
 	}
 
 	if idx != -1 {
-		sess := &s.sessions[idx]
-		ended := now
-		sess.EndedAt = &ended
-		sess.Active = false
-		if now.After(sess.StartedAt) {
-			sess.DurationSeconds = int64(now.Sub(sess.StartedAt).Seconds())
-		}
-		if t.SocPercent != nil {
-			v := *t.SocPercent
-			sess.EndSocPercent = &v
-		}
-		s.lastSampleAt = time.Time{}
-		s.saveLocked(now)
-		if s.logger != nil {
-			s.logger.Infof("core", "Closed charging session %s (duration=%ds, energy=%.1f Wh)",
-				sess.ID, sess.DurationSeconds, sess.EnergyWh)
-		}
+		s.closeSessionLocked(idx, t, now)
 	}
 
 	return "", 0, 0
@@ -220,8 +343,17 @@ func (s *SessionStore) List() []ChargingSession {
 			v := *sess.EndSocPercent
 			c.EndSocPercent = &v
 		}
+		if sess.StartRangeKm != nil {
+			v := *sess.StartRangeKm
+			c.StartRangeKm = &v
+		}
+		if sess.EndRangeKm != nil {
+			v := *sess.EndRangeKm
+			c.EndRangeKm = &v
+		}
 		if c.Active && now.After(c.StartedAt) {
 			c.DurationSeconds = int64(now.Sub(c.StartedAt).Seconds())
+			updateAvgPower(&c)
 		}
 		out[i] = c
 	}
@@ -229,6 +361,116 @@ func (s *SessionStore) List() []ChargingSession {
 		return out[i].StartedAt.After(out[j].StartedAt)
 	})
 	return out
+}
+
+func (s *SessionStore) Delete(id string) bool {
+	id = strings.TrimSpace(id)
+	if id == "" {
+		return false
+	}
+	s.mu.Lock()
+	defer s.mu.Unlock()
+
+	for i, sess := range s.sessions {
+		if sess.ID == id {
+			s.sessions = append(s.sessions[:i], s.sessions[i+1:]...)
+			if sess.Active {
+				s.lastSampleAt = time.Time{}
+			}
+			s.saveLocked(time.Now().UTC())
+			if s.logger != nil {
+				s.logger.Infof("core", "Deleted charging session %s", id)
+			}
+			return true
+		}
+	}
+	return false
+}
+
+// FilterSessions filters sessions by optional year, month (1..12), and location ("home"|"away").
+func FilterSessions(list []ChargingSession, year, month int, location string) []ChargingSession {
+	loc := strings.ToLower(strings.TrimSpace(location))
+	if loc == "all" {
+		loc = ""
+	}
+	out := make([]ChargingSession, 0, len(list))
+	for _, sess := range list {
+		if year > 0 && sess.StartedAt.Local().Year() != year {
+			continue
+		}
+		if month >= 1 && month <= 12 && int(sess.StartedAt.Local().Month()) != month {
+			continue
+		}
+		if loc != "" && strings.ToLower(sess.Location) != loc {
+			continue
+		}
+		out = append(out, sess)
+	}
+	return out
+}
+
+// SessionsToCSV encodes charging sessions in an evcc-style CSV format.
+func SessionsToCSV(list []ChargingSession) []byte {
+	var buf bytes.Buffer
+	w := csv.NewWriter(&buf)
+	_ = w.Write([]string{
+		"id",
+		"created",
+		"finished",
+		"duration_s",
+		"location",
+		"at_home",
+		"vehicle",
+		"charging_type",
+		"source",
+		"start_soc_pct",
+		"end_soc_pct",
+		"start_range_km",
+		"end_range_km",
+		"charged_kwh",
+		"avg_power_w",
+		"peak_power_w",
+	})
+	for _, sess := range list {
+		finished := ""
+		if sess.EndedAt != nil {
+			finished = sess.EndedAt.Format(time.RFC3339)
+		}
+		startSoc, endSoc := "", ""
+		if sess.StartSocPercent != nil {
+			startSoc = strconv.FormatFloat(*sess.StartSocPercent, 'f', 1, 64)
+		}
+		if sess.EndSocPercent != nil {
+			endSoc = strconv.FormatFloat(*sess.EndSocPercent, 'f', 1, 64)
+		}
+		startRange, endRange := "", ""
+		if sess.StartRangeKm != nil {
+			startRange = strconv.Itoa(*sess.StartRangeKm)
+		}
+		if sess.EndRangeKm != nil {
+			endRange = strconv.Itoa(*sess.EndRangeKm)
+		}
+		_ = w.Write([]string{
+			sess.ID,
+			sess.StartedAt.Format(time.RFC3339),
+			finished,
+			strconv.FormatInt(sess.DurationSeconds, 10),
+			sess.Location,
+			strconv.FormatBool(sess.AtHome),
+			sess.Vehicle,
+			sess.ChargingType,
+			sess.Source,
+			startSoc,
+			endSoc,
+			startRange,
+			endRange,
+			strconv.FormatFloat(sess.EnergyWh/1000.0, 'f', 3, 64),
+			strconv.FormatFloat(sess.AvgPowerW, 'f', 1, 64),
+			strconv.FormatFloat(sess.PeakPowerW, 'f', 1, 64),
+		})
+	}
+	w.Flush()
+	return buf.Bytes()
 }
 
 type ControlState struct {

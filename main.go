@@ -671,6 +671,20 @@ func main() {
 
 	state := NewAppState(cfg)
 	sessionStore := NewSessionStore(cfg.DataDir, logger)
+	switch {
+	case cfg.EnableTesla && !cfg.EnableVolvo:
+		label := "Tesla"
+		if len(cfg.TeslaVIN) >= 4 {
+			label = "Tesla · " + cfg.TeslaVIN[len(cfg.TeslaVIN)-4:]
+		}
+		sessionStore.SetVehicleLabel(label)
+	case cfg.EnableVolvo:
+		label := "Volvo"
+		if len(cfg.VolvoVIN) >= 4 {
+			label = "Volvo · " + cfg.VolvoVIN[len(cfg.VolvoVIN)-4:]
+		}
+		sessionStore.SetVehicleLabel(label)
+	}
 	state.SetSessionStore(sessionStore)
 	savedControl := loadControlState(cfg.DataDir)
 	state.ApplyControlState(savedControl)
@@ -730,6 +744,7 @@ func main() {
 
 	webServer.SetPairHandler(bridge.PairRemoteService)
 	webServer.SetSessionsHandler(sessionStore.List)
+	webServer.SetSessionDeleteHandler(sessionStore.Delete)
 	if teslaPoller != nil {
 		webServer.SetTeslaPollNowHandler(teslaPoller.TriggerPoll)
 		webServer.SetTeslaTokenHandler(func(token string) error {

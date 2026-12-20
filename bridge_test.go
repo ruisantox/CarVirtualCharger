@@ -978,3 +978,158 @@ func TestTeslaOAuthAndChargeState(t *testing.T) {
 		t.Fatalf("expected tesla_token.json removed, err=%v", err)
 	}
 }
+
+func TestSessionStoreHomeAwayAndCSV(t *testing.T) {
+	dir := t.TempDir()
+	logger := NewRingLogger(LevelInfo)
+	logger.SetOutput(io.Discard)
+
+	// Seed a legacy session without location/at_home to verify load() backfill.
+	legacy := `[{"id":"sess-legacy","started_at":"2026-11-10T10:00:00Z","ended_at":"2026-11-10T11:00:00Z","duration_seconds":3600,"source":"manual","peak_power_w":7200,"energy_wh":7200,"active":false}]`
+	if err := os.WriteFile(filepath.Join(dir, sessionsFilename), []byte(legacy), 0o600); err != nil {
+		t.Fatalf("write legacy sessions.json: %v", err)
+	}
+
+	store := NewSessionStore(dir, logger)
+	store.SetVehicleLabel("Volvo · 0001")
+
+	loaded := store.List()
+	if len(loaded) != 1 || !loaded[0].AtHome || loaded[0].Location != "home" || loaded[0].AvgPowerW != 7200 {
+		t.Fatalf("unexpected backfilled legacy session: %+v", loaded)
+	}
+
+	t0 := time.Date(2026, 12, 20, 10, 0, 0, 0, time.UTC)
+	soc1 := 40.0
+	range1 := 180
+	awayPower := 50000.0
+	// 1. Start away/public DC session -> must NOT leak into home session return values.
+	id, sec, wh := store.Update(BridgeTelemetry{
+		CarCharging:          true,
+		PublicChargerIgnored: true,
+		HomeChargingActive:   false,
+		ChargingType:         "DC",
+		CarPowerW:            &awayPower,
+		SocPercent:           &soc1,
+		ElectricRangeKm:      &range1,
+	}, t0)
+	if id != "" || sec != 0 || wh != 0 {
+		t.Fatalf("away session must not return active home ID/duration/Wh, got id=%q sec=%d wh=%v", id, sec, wh)
+	}
+
+	// 2. Advance away session by 30m -> ~25 kWh integrated from CarPowerW.
+	soc2 := 72.0
+	range2 := 300
+	store.Update(BridgeTelemetry{
+		CarCharging:          true,
+		PublicChargerIgnored: true,
+		HomeChargingActive:   false,
+		ChargingType:         "DC",
+		CarPowerW:            &awayPower,
+		SocPercent:           &soc2,
+		ElectricRangeKm:      &range2,
+	}, t0.Add(30*time.Minute))
+
+	// 3. Transition directly to home charging -> closes away session, opens home session.
+	soc3 := 80.0
+	range3 := 340
+	homeID, _, _ := store.Update(BridgeTelemetry{
+		HomeChargingActive: true,
+		CarCharging:        true,
+		ManualHomeCharge:   true,
+		ChargingType:       "AC",
+		PowerW:             11000,
+		SessionEnergyWh:    0,
+		SocPercent:         &soc2,
+		ElectricRangeKm:    &range2,
+	}, t0.Add(45*time.Minute))
+	if homeID == "" {
+		t.Fatalf("expected active home session ID")
+	}
+	store.Update(BridgeTelemetry{
+		HomeChargingActive: true,
+		CarCharging:        true,
+		ManualHomeCharge:   true,
+		ChargingType:       "AC",
+		PowerW:             11000,
+		SessionEnergyWh:    5500,
+		SocPercent:         &soc3,
+		ElectricRangeKm:    &range3,
+	}, t0.Add(75*time.Minute))
+	store.Update(BridgeTelemetry{HomeChargingActive: false, SocPercent: &soc3, ElectricRangeKm: &range3}, t0.Add(75*time.Minute))
+
+	all := store.List()
+	if len(all) != 3 {
+		t.Fatalf("expected 3 total sessions (legacy + away + home), got %d: %+v", len(all), all)
+	}
+	homeOnly := FilterSessions(all, 2026, 12, "home")
+	awayOnly := FilterSessions(all, 2026, 12, "away")
+	if len(homeOnly) != 1 || !homeOnly[0].AtHome || homeOnly[0].EnergyWh != 5500 || homeOnly[0].Vehicle != "Volvo · 0001" {
+		t.Fatalf("unexpected home session filter result: %+v", homeOnly)
+	}
+	if len(awayOnly) != 1 || awayOnly[0].AtHome || awayOnly[0].ChargingType != "DC" || awayOnly[0].EnergyWh < 24000 {
+		t.Fatalf("unexpected away session filter result: %+v", awayOnly)
+	}
+
+	csvText := string(SessionsToCSV(all))
+	if !strings.Contains(csvText, "location,at_home,vehicle") || !strings.Contains(csvText, ",away,false,Volvo · 0001,DC,") {
+		t.Fatalf("CSV export missing expected columns/values: %s", csvText)
+	}
+
+	// Verify HTTP filter, CSV download, and DELETE endpoint.
+	cfg := testBaseConfig(t)
+	cfg.DataDir = dir
+	state := NewAppState(cfg)
+	ws, err := NewWebServer(cfg, logger, state)
+	if err != nil {
+		t.Fatalf("NewWebServer failed: %v", err)
+	}
+	ws.SetSessionsHandler(store.List)
+	ws.SetSessionDeleteHandler(store.Delete)
+	if err := ws.Start(); err != nil {
+		t.Fatalf("WebServer Start failed: %v", err)
+	}
+	defer func() {
+		ctx, cancel := context.WithTimeout(context.Background(), 2*time.Second)
+		defer cancel()
+		_ = ws.Shutdown(ctx)
+	}()
+
+	baseURL := fmt.Sprintf("http://127.0.0.1:%d", cfg.WebPort)
+	resp, err := http.Get(baseURL + "/api/sessions?location=away&year=2026&month=12")
+	if err != nil {
+		t.Fatalf("GET /api/sessions?location=away failed: %v", err)
+	}
+	var apiAway []ChargingSession
+	if err := json.NewDecoder(resp.Body).Decode(&apiAway); err != nil {
+		_ = resp.Body.Close()
+		t.Fatalf("decode away sessions failed: %v", err)
+	}
+	_ = resp.Body.Close()
+	if len(apiAway) != 1 || apiAway[0].Location != "away" {
+		t.Fatalf("expected 1 away session from API, got %+v", apiAway)
+	}
+
+	resp, err = http.Get(baseURL + "/api/sessions?format=csv&location=home")
+	if err != nil {
+		t.Fatalf("GET /api/sessions?format=csv failed: %v", err)
+	}
+	csvBody, _ := io.ReadAll(resp.Body)
+	_ = resp.Body.Close()
+	if !strings.Contains(resp.Header.Get("Content-Type"), "text/csv") || !strings.Contains(string(csvBody), ",home,true,") {
+		t.Fatalf("unexpected CSV response: ct=%q body=%s", resp.Header.Get("Content-Type"), string(csvBody))
+	}
+
+	delReq, _ := http.NewRequest(http.MethodDelete, baseURL+"/api/sessions/"+apiAway[0].ID, nil)
+	delResp, err := http.DefaultClient.Do(delReq)
+	if err != nil {
+		t.Fatalf("DELETE /api/sessions/{id} failed: %v", err)
+	}
+	_ = delResp.Body.Close()
+	if delResp.StatusCode != http.StatusOK {
+		t.Fatalf("expected 200 on session delete, got %d", delResp.StatusCode)
+	}
+	if len(FilterSessions(store.List(), 0, 0, "away")) != 0 {
+		t.Fatalf("expected away session to be deleted")
+	}
+}
+
