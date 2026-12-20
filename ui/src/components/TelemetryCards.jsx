@@ -98,7 +98,9 @@ export default function TelemetryCards({
           </span>
           <span>
             Car poll: {formatTime(telemetry.last_volvo_poll_at)}
-            {telemetry.car_poll_mode ? ` (${telemetry.car_poll_mode}${telemetry.car_poll_mode === 'idle' ? ' · 15m' : ''})` : ''}
+            {telemetry.car_poll_mode
+              ? ` (${telemetry.car_poll_mode}${telemetry.car_poll_mode === 'idle' ? ' · 15m' : telemetry.car_poll_mode === 'charging' ? ' · 20s' : ''})`
+              : ''}
           </span>
           <button
             type="button"

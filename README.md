@@ -25,7 +25,7 @@ It announces an EEBUS Charging Station (`EVSE` + `EV` entities) over mDNS (`_shi
 ## Architecture
 
 ```text
-  Phase 2 (Optional, 60s poll)       Manual UI Control
+  Phase 2 (Optional, 20s charging poll)  Manual UI Control
   Car API (Volvo Energy API v2)      Home Charge Button
   (plugged, charging, SoC %, range)  (Start / Stop Home Session)
                  \                        /
@@ -163,7 +163,7 @@ Note: `DATA_DIR` is read from the environment only (defaults to `/data`).
 | `VOLVO_ACCESS_TOKEN` | *(empty)* | Optional direct bearer token if not using the refresh-token flow. |
 | `VOLVO_TOKEN_URL` | `https://auth.volvocars.com/realms/volvocars/protocol/openid-connect/token` | OAuth2 token endpoint (Keycloak). |
 | `VOLVO_API_BASE_URL` | `https://api.volvocars.com/energy/v2` | Energy API v2 base URL. |
-| `VOLVO_POLL_INTERVAL_SECONDS` | `60` | Minimum `1` (HAOS schema: `10..3600`). |
+| `VOLVO_POLL_INTERVAL_SECONDS` | `20` | Active poll interval in seconds (minimum `1`; HAOS schema: `10..3600`). Charging always polls every `20s`. |
 
 ---
 
@@ -174,7 +174,7 @@ The Go server listens on `http://0.0.0.0:8099` (IPv4 `tcp4`) and serves both the
 ### Web UI Tabs
 - **Dashboard** (`#dashboard`): Victron GX device-name callout (`Copy Name`), formatted SKI (`Copy SKI`), pairing status badge, discovered mDNS devices with **Pair / Connect**, the manual **Charge** button for starting/stopping home charging sessions, 4 telemetry cards (Power, Energy Counter, Car Connection, Car Battery SoC), and a live auto-scrolling log console with level/module/search filters.
 - **How It Works & Pairing Guide** (`#guide`): Live Victron GX identity readout, 4-step pairing walkthrough, pipeline diagram, home charging session workflow, `/data` file table, and deployment notes.
-- **Car (Volvo) OAuth2 & Adaptive Polling:** Interactive OAuth2 Setup Helper right inside the Dashboard UI (`Open Volvo Login` → paste callback URL → `Connect Car Account`), plus adaptive polling (`60s` active when plugged/charging/at-home, `5m` idle backoff when disconnected/parked).
+- **Car (Volvo) OAuth2 & Adaptive Polling:** Interactive OAuth2 Setup Helper right inside the Dashboard UI (`Open Volvo Login` → paste callback URL → `Connect Car Account`), plus adaptive polling (`20s` while charging, configured active interval — default `20s` — when plugged/at-home, and `15m` idle backoff when disconnected/parked).
 
 ### API Endpoints
 | Endpoint | Description |

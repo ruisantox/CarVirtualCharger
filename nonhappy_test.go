@@ -748,3 +748,61 @@ func TestSessionsEndpointQueryValidationAndTimezone(t *testing.T) {
 		t.Fatalf("expected nye-utc in Jan 2027 Europe/Amsterdam, got %+v", got)
 	}
 }
+
+func TestVolvoChargingAlwaysPolls20sAndNormalizesStatus(t *testing.T) {
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set("Content-Type", "application/json")
+		_, _ = w.Write([]byte(`{
+			"chargerConnectionStatus": {"status":"OK","value":"CONNECTED"},
+			"chargingSystemStatus": {"status":"OK","value":"CHARGING_SYSTEM_CHARGING"}
+		}`))
+	}))
+	defer srv.Close()
+
+	logger := NewRingLogger(LevelInfo)
+	logger.SetOutput(io.Discard)
+
+	for _, activeInterval := range []time.Duration{15 * time.Second, 60 * time.Second} {
+		cfg := testBaseConfig(t)
+		cfg.EnableVolvo = true
+		cfg.VolvoVIN = "YV1TESTVIN0000300"
+		cfg.VolvoAPIKey = "vcc-key"
+		cfg.VolvoAccessToken = "tok"
+		cfg.VolvoAPIBaseURL = srv.URL
+		cfg.VolvoPollInterval = activeInterval
+
+		poller, err := NewVolvoPoller(cfg, logger, srv.Client())
+		if err != nil {
+			t.Fatalf("NewVolvoPoller: %v", err)
+		}
+		st, err := poller.PollOnce(context.Background())
+		if err != nil {
+			t.Fatalf("PollOnce failed: %v", err)
+		}
+		if st.ChargingStatus != "CHARGING" {
+			t.Fatalf("expected CHARGING_SYSTEM_CHARGING -> CHARGING, got %q", st.ChargingStatus)
+		}
+		gotInterval, gotMode := poller.adaptiveInterval(st, false)
+		if gotMode != "charging" || gotInterval != 20*time.Second {
+			t.Fatalf("activeInterval=%s: expected charging/20s, got %s/%s", activeInterval, gotMode, gotInterval)
+		}
+	}
+
+	// Verify status variant normalization helper directly.
+	cases := map[string]string{
+		"charging":                      "CHARGING",
+		"CHARGING_SYSTEM_CHARGING":      "CHARGING",
+		"PROVIDING_POWER":               "CHARGING",
+		"CHARGING_SYSTEM_IDLE":          "IDLE",
+		"CHARGING_SYSTEM_DONE":          "DONE",
+		"CHARGING_SYSTEM_FULLY_CHARGED": "DONE",
+		"CHARGING_SYSTEM_PAUSED":        "PAUSED",
+		"CHARGING_SYSTEM_SCHEDULED":     "PAUSED",
+		"UNKNOWN_STATE":                 "UNKNOWN_STATE",
+	}
+	for raw, want := range cases {
+		if got := normalizeVolvoChargingStatus(raw); got != want {
+			t.Errorf("normalizeVolvoChargingStatus(%q) = %q, want %q", raw, got, want)
+		}
+	}
+}

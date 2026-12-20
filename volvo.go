@@ -14,8 +14,9 @@ import (
 )
 
 const (
-	defaultVolvoIdlePollInterval = 15 * time.Minute
-	defaultVolvoOAuthScopes      = "openid energy:state:read energy:capability:read"
+	defaultVolvoChargingPollInterval = 20 * time.Second
+	defaultVolvoIdlePollInterval     = 15 * time.Minute
+	defaultVolvoOAuthScopes          = "openid energy:state:read energy:capability:read"
 )
 
 type volvoEnergyStateResponse struct {
@@ -227,16 +228,16 @@ func (p *VolvoPoller) PollOnce(ctx context.Context) (CarState, error) {
 		state.ChargerConnectionStatus = strings.ToUpper(strings.TrimSpace(*r.Value))
 	}
 	if r := parsed.ChargingStatus; r != nil && (r.Status == "" || strings.EqualFold(r.Status, "OK")) && r.Value != nil {
-		state.ChargingStatus = strings.ToUpper(strings.TrimSpace(*r.Value))
+		state.ChargingStatus = normalizeVolvoChargingStatus(*r.Value)
 	}
 	if state.ChargingStatus == "" {
 		if r := parsed.ChargingSystemStatus; r != nil && (r.Status == "" || strings.EqualFold(r.Status, "OK")) && r.Value != nil {
-			state.ChargingStatus = strings.ToUpper(strings.TrimSpace(*r.Value))
+			state.ChargingStatus = normalizeVolvoChargingStatus(*r.Value)
 		}
 	}
 	if state.ChargingStatus == "" {
 		if r := parsed.ChargerPowerStatus; r != nil && (r.Status == "" || strings.EqualFold(r.Status, "OK")) && r.Value != nil {
-			state.ChargingStatus = strings.ToUpper(strings.TrimSpace(*r.Value))
+			state.ChargingStatus = normalizeVolvoChargingStatus(*r.Value)
 		}
 	}
 	if r := parsed.ChargingType; r != nil && (r.Status == "" || strings.EqualFold(r.Status, "OK")) && r.Value != nil {
@@ -325,16 +326,30 @@ func (p *VolvoPoller) CheckCapabilities(ctx context.Context) {
 	}
 }
 
-// adaptiveInterval selects a 20s poll interval while actively charging,
+// normalizeVolvoChargingStatus maps Volvo Energy API v2 status variants onto
+// canonical uppercase states so chargingSystemStatus/chargerPowerStatus values
+// trigger the 20s charging poll reliably.
+func normalizeVolvoChargingStatus(raw string) string {
+	switch s := strings.ToUpper(strings.TrimSpace(raw)); s {
+	case "CHARGING", "CHARGING_SYSTEM_CHARGING", "PROVIDING_POWER":
+		return "CHARGING"
+	case "IDLE", "CHARGING_SYSTEM_IDLE":
+		return "IDLE"
+	case "DONE", "CHARGING_SYSTEM_DONE", "CHARGING_SYSTEM_FULLY_CHARGED":
+		return "DONE"
+	case "PAUSED", "CHARGING_SYSTEM_PAUSED", "SCHEDULED", "CHARGING_SYSTEM_SCHEDULED":
+		return "PAUSED"
+	default:
+		return s
+	}
+}
+
+// adaptiveInterval always selects a 20s poll interval while actively charging,
 // the configured active poll interval when plugged/at-home, and backs off
 // to a slower 15m idle interval when the vehicle is disconnected/parked.
 func (p *VolvoPoller) adaptiveInterval(st CarState, homeActive bool) (time.Duration, string) {
 	if st.Available && st.ChargingStatus == "CHARGING" {
-		chargingInterval := p.cfg.VolvoPollInterval
-		if chargingInterval > 20*time.Second || chargingInterval < 10*time.Second {
-			chargingInterval = 20 * time.Second
-		}
-		return chargingInterval, "charging"
+		return defaultVolvoChargingPollInterval, "charging"
 	}
 	active := p.cfg.VolvoPollInterval
 	idle := defaultVolvoIdlePollInterval
@@ -354,8 +369,8 @@ func (p *VolvoPoller) Run(ctx context.Context, onUpdate func(CarState)) {
 
 func (p *VolvoPoller) RunAdaptive(ctx context.Context, isHomeActive func() bool, onUpdate func(CarState)) {
 	if p.logger != nil {
-		p.logger.Infof("volvo", "Starting Volvo Energy API v2 poller for VIN %s (active interval: %s, idle backoff: %s)",
-			p.cfg.VolvoVIN, p.cfg.VolvoPollInterval, maxDuration(defaultVolvoIdlePollInterval, p.cfg.VolvoPollInterval))
+		p.logger.Infof("volvo", "Starting Volvo Energy API v2 poller for VIN %s (charging interval: %s, active interval: %s, idle backoff: %s)",
+			p.cfg.VolvoVIN, defaultVolvoChargingPollInterval, p.cfg.VolvoPollInterval, maxDuration(defaultVolvoIdlePollInterval, p.cfg.VolvoPollInterval))
 	}
 
 	if p.cfg.VolvoVIN != "" && p.cfg.VolvoAPIKey != "" {
