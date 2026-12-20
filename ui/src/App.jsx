@@ -66,20 +66,16 @@ export default function App() {
   const [victronCtrlError, setVictronCtrlError] = useState('');
   const [sessions, setSessions] = useState([]);
   const [oauthStatus, setOauthStatus] = useState(null);
-  const [oauthRedirectUri, setOauthRedirectUri] = useState('http://localhost:8099/callback');
+  const [oauthRedirectUri, setOauthRedirectUri] = useState('https://my.home-assistant.io/redirect/oauth');
   const [oauthAuthUrl, setOauthAuthUrl] = useState('');
   const [oauthState, setOauthState] = useState('');
   const [oauthCodeInput, setOauthCodeInput] = useState('');
   const [oauthBusy, setOauthBusy] = useState(false);
   const [oauthFeedback, setOauthFeedback] = useState(null);
-  const [volvoAuthMode, setVolvoAuthMode] = useState(() => {
-    try {
-      return window.localStorage.getItem('pfc_volvo_auth_mode') || 'test_token';
-    } catch {
-      return 'test_token';
-    }
-  });
   const [directTokenInput, setDirectTokenInput] = useState('');
+  const [testTokenOpen, setTestTokenOpen] = useState(false);
+  const [carSetupOpen, setCarSetupOpen] = useState(null);
+  const [eebusOpen, setEebusOpen] = useState(null);
   const [pollBusy, setPollBusy] = useState(false);
   const [selectedCarProvider, setSelectedCarProvider] = useState(() => {
     try {
@@ -355,16 +351,6 @@ export default function App() {
     }
   };
 
-  const handleVolvoAuthModeChange = (mode) => {
-    setVolvoAuthMode(mode);
-    setOauthFeedback(null);
-    try {
-      window.localStorage.setItem('pfc_volvo_auth_mode', mode);
-    } catch {
-      // ignore storage errors
-    }
-  };
-
   const handleSaveDirectToken = async () => {
     setOauthBusy(true);
     setOauthFeedback(null);
@@ -523,15 +509,25 @@ export default function App() {
         : 'Disconnected';
 
   const victronControlEnabled = telemetry.victron_control_enabled === true;
+  const pendingPeerCount = Array.isArray(eebus.pending_peers) ? eebus.pending_peers.length : 0;
+  const isEebusExpanded = eebusOpen !== null ? eebusOpen : eebus.pairing_state !== 'connected' || pendingPeerCount > 0;
+  const isCarSetupExpanded = carSetupOpen !== null ? carSetupOpen : !oauthStatus?.configured;
 
   return (
     <div className="app-shell">
       <header className="top-header">
         <div className="brand-block">
-          <h1>PowerFlowCharger</h1>
-          <p className="brand-subtitle">
-            EEBUS Virtual EVSE Bridge for EEBUS EMS (e.g. Victron GX)
-          </p>
+          <img
+            src="./logo.png"
+            alt="PowerFlowCharger logo"
+            className="brand-logo"
+          />
+          <div>
+            <h1>PowerFlowCharger</h1>
+            <p className="brand-subtitle">
+              EEBUS Virtual EVSE Bridge for EEBUS EMS (e.g. Victron GX)
+            </p>
+          </div>
         </div>
 
         <div className="header-meta">
@@ -578,273 +574,6 @@ export default function App() {
 
       {activeTab === 'dashboard' ? (
         <>
-          <section className="panel pairing-card" aria-label="EEBUS Pairing">
-            <div className="pairing-top">
-              <div className="pairing-main">
-                <div className="section-label">EEBUS SHIP / SPINE Endpoint</div>
-                <div className="pairing-title-row">
-                  <h2 className="pairing-title">EEBUS EMS Pairing &amp; SKI</h2>
-                  <span
-                    id="victron-pairing-badge"
-                    className={`status-badge ${pairingBadgeClass(eebus.pairing_state)}`}
-                  >
-                    <span className="dot" />
-                    <span>{eebus.pairing_label || 'Waiting for Pairing'}</span>
-                  </span>
-                </div>
-
-                <div className="device-identity-callout" aria-label="Device name advertised to EEBUS EMS">
-                  <div className="callout-label">Look for this device in your EEBUS EMS (e.g. Victron GX → Settings → EEBUS)</div>
-                  <div className="callout-row">
-                    <div className="callout-name-group">
-                      <span className="callout-device-name" id="eebus-device-name">
-                        {deviceName}
-                      </span>
-                      <span className="status-badge badge-info">
-                        <span className="dot" />
-                        <span>{deviceType}</span>
-                      </span>
-                    </div>
-                    <button
-                      type="button"
-                      id="copy-name-button"
-                      className={`btn btn-sm ${copiedName ? 'btn-copied' : ''}`}
-                      onClick={handleCopyDeviceName}
-                    >
-                      {copiedName ? 'Copied Name' : 'Copy Name'}
-                    </button>
-                  </div>
-                  <div className="callout-meta">
-                    Brand: <strong className="mono">{brandName}</strong> · Model:{' '}
-                    <strong className="mono">{modelName}</strong> · mDNS:{' '}
-                    <strong className="mono">_ship._tcp</strong>
-                  </div>
-                </div>
-
-                <div className="ski-row">
-                  <code className="ski-box" id="eebus-ski-value">
-                    {eebus.ski_formatted || eebus.ski || 'Initializing certificate...'}
-                  </code>
-                  <button
-                    type="button"
-                    id="copy-ski-button"
-                    className={`btn ${copied ? 'btn-copied' : ''}`}
-                    onClick={handleCopySKI}
-                    disabled={!eebus.ski}
-                  >
-                    {copied ? 'Copied SKI' : 'Copy SKI'}
-                  </button>
-                </div>
-              </div>
-
-              <div className="pairing-side">
-                <div className="meta-item">
-                  <span>SHIP ID:</span>
-                  <strong className="mono">{eebus.ship_id || '—'}</strong>
-                </div>
-                <button
-                  type="button"
-                  id="open-guide-button"
-                  className="btn btn-sm"
-                  onClick={() => switchTab('guide')}
-                >
-                  Pairing Guide →
-                </button>
-              </div>
-            </div>
-
-            <div className="pairing-meta-grid">
-              <div className="meta-item">
-                <span>SHIP Port:</span>
-                <strong className="mono">{eebus.port || 4712}</strong>
-              </div>
-              <div className="meta-item">
-                <span>Auto-Accept:</span>
-                <strong>{eebus.auto_accept ? 'Enabled' : 'Manual'}</strong>
-              </div>
-              <div className="meta-item">
-                <span>Use Cases:</span>
-                <strong className="mono">{(eebus.use_cases || []).join(' · ') || '—'}</strong>
-              </div>
-              <div className="meta-item">
-                <span>Operating Mode:</span>
-                <strong>{telemetry.operating_label || 'Standby'}</strong>
-              </div>
-            </div>
-
-            {Array.isArray(eebus.connected_peers) && eebus.connected_peers.length > 0 && (
-              <div className="peer-list" aria-label="Paired Peers">
-                {eebus.connected_peers.map((peer) => (
-                  <div className="peer-pill" key={peer.ski}>
-                    <span>{peer.connected ? 'Connected:' : 'Trusted:'}</span>
-                    <span className="mono">{peer.ship_id || peer.ski.slice(0, 12)}</span>
-                  </div>
-                ))}
-              </div>
-            )}
-
-            {Array.isArray(eebus.pending_peers) && eebus.pending_peers.length > 0 && (
-              <div className="discovered-section" aria-label="Pending Trust Requests">
-                <div className="section-label">Pending Trust Requests (Manual Approval)</div>
-                <div className="discovered-list">
-                  {eebus.pending_peers.map((peer) => {
-                    const skiKey = String(peer.ski || '').toLowerCase();
-                    const isBusy = pairingBusySki === skiKey;
-                    return (
-                      <div className="discovered-row pending-row" key={peer.ski}>
-                        <div className="discovered-info">
-                          <div className="discovered-name">
-                            <strong>{peer.ship_id || 'Incoming EEBUS Device'}</strong>
-                            <span className="discovered-meta">Waiting for approval</span>
-                          </div>
-                          <code className="discovered-ski">{peer.ski}</code>
-                        </div>
-                        <button
-                          type="button"
-                          className="btn btn-sm btn-charge-active"
-                          onClick={() => handlePairService({ ski: peer.ski, name: peer.ship_id || '' })}
-                          disabled={!peer.ski || isBusy}
-                        >
-                          {isBusy ? 'Approving…' : 'Trust / Approve'}
-                        </button>
-                      </div>
-                    );
-                  })}
-                </div>
-              </div>
-            )}
-
-            {Array.isArray(eebus.discovered_services) && eebus.discovered_services.length > 0 && (
-              <div className="discovered-section" aria-label="Discovered EEBUS Devices">
-                <div className="section-label">Discovered EEBUS Devices (mDNS)</div>
-                <div className="discovered-list">
-                  {eebus.discovered_services.map((svc) => {
-                    const skiKey = String(svc.ski || '').toLowerCase();
-                    const isConnected = (eebus.connected_peers || []).some(
-                      (peer) => String(peer.ski || '').toLowerCase() === skiKey && peer.connected
-                    );
-                    const isBusy = pairingBusySki === skiKey;
-                    return (
-                      <div className="discovered-row" key={svc.ski || svc.name}>
-                        <div className="discovered-info">
-                          <div className="discovered-name">
-                            <strong>{svc.name || 'Unknown EEBUS Device'}</strong>
-                            <span className="discovered-meta">
-                              {[svc.brand, svc.model, svc.type].filter(Boolean).join(' · ') || 'EEBUS peer'}
-                            </span>
-                          </div>
-                          <code className="discovered-ski">{svc.ski || '—'}</code>
-                        </div>
-                        <button
-                          type="button"
-                          className={`btn btn-sm ${isConnected ? 'btn-copied' : ''}`}
-                          onClick={() => handlePairService(svc)}
-                          disabled={!svc.ski || isBusy}
-                        >
-                          {isBusy ? 'Connecting…' : isConnected ? 'Connected' : 'Pair / Connect'}
-                        </button>
-                      </div>
-                    );
-                  })}
-                </div>
-                {pairFeedback && (
-                  <div className={`pair-feedback ${pairFeedback.ok ? 'pair-feedback-ok' : 'pair-feedback-err'}`}>
-                    {pairFeedback.text}
-                  </div>
-                )}
-              </div>
-            )}
-          </section>
-
-          <section className="panel charge-control-bar" aria-label="Home Charging Control">
-            <div className="charge-control-info">
-              <div className="section-label">Home Session (No GPS) &amp; Controller Mode</div>
-              <div className="charge-control-title-row">
-                <strong>
-                  {telemetry.home_charging_active
-                    ? 'Charging at Home'
-                    : telemetry.manual_home_charge
-                      ? 'At Home (Paused / Waiting)'
-                      : 'Not Marked at Home'}
-                </strong>
-                <span
-                  className={`status-badge ${
-                    telemetry.home_charging_active
-                      ? 'badge-ok'
-                      : telemetry.manual_home_charge
-                        ? 'badge-info'
-                        : 'badge-muted'
-                  }`}
-                >
-                  <span className="dot" />
-                  <span>{telemetry.manual_home_charge ? 'At Home: ON' : 'At Home: OFF'}</span>
-                </span>
-                <span
-                  className={`status-badge ${
-                    victronControlEnabled ? 'badge-info' : 'badge-warn'
-                  }`}
-                >
-                  <span className="dot" />
-                  <span>
-                    {victronControlEnabled ? 'Victron ESS Control: ON' : 'External Controlled'}
-                  </span>
-                </span>
-              </div>
-              <p className="charge-control-desc">
-                Press <strong>Charge</strong> when plugged in at home (no GPS needed). If an
-                external controller pauses charging, the home session stays armed until you press{' '}
-                <strong>Off</strong>. Victron GX always sees the charger regardless of mode.
-              </p>
-              <div className="victron-ref-box">
-                <strong>Victron ESS Reference:</strong>{' '}
-                {victronControlEnabled
-                  ? 'Victron ESS control enabled — monitoring Car API (read-only on Volvo Energy API v2).'
-                  : 'Default is External Controlled (e.g. Frank Energie). '}
-                {typeof telemetry.last_victron_limit_w === 'number'
-                  ? `Last GX limit: ${Math.round(telemetry.last_victron_limit_w)} W.`
-                  : 'When enabled in the future, Victron ESS would send power/current limits (0 W to pause, min–max W to charge).'}
-                {telemetry.last_victron_command_note ? ` ${telemetry.last_victron_command_note}` : ''}
-              </div>
-              {chargeError && <span className="poll-error">{chargeError}</span>}
-              {victronCtrlError && <span className="poll-error">{victronCtrlError}</span>}
-            </div>
-            <div className="charge-control-actions">
-              <div className="charge-btn-pair">
-                <button
-                  type="button"
-                  id="charge-on-button"
-                  className={`btn btn-charge ${telemetry.manual_home_charge ? 'btn-charge-active' : ''}`}
-                  onClick={() => handleSetCharge(true)}
-                  disabled={chargeBusy || Boolean(telemetry.manual_home_charge)}
-                >
-                  {chargeBusy && !telemetry.manual_home_charge ? 'Updating…' : 'Charge'}
-                </button>
-                <button
-                  type="button"
-                  id="charge-off-button"
-                  className={`btn btn-charge-off ${!telemetry.manual_home_charge ? 'btn-charge-off-active' : ''}`}
-                  onClick={() => handleSetCharge(false)}
-                  disabled={chargeBusy || !telemetry.manual_home_charge}
-                >
-                  {chargeBusy && telemetry.manual_home_charge ? 'Updating…' : 'Off'}
-                </button>
-              </div>
-              <button
-                type="button"
-                id="victron-control-button"
-                className={`btn btn-sm ${victronControlEnabled ? 'btn-ctrl-on' : 'btn-ctrl-off'}`}
-                onClick={handleToggleVictronControl}
-                disabled={victronCtrlBusy}
-              >
-                {victronCtrlBusy
-                  ? 'Updating…'
-                  : victronControlEnabled
-                    ? 'Controller: Victron ESS'
-                    : 'Controller: External (Default)'}
-              </button>
-            </div>
-          </section>
-
           <section className="telemetry-grid" aria-label="Live Telemetry">
             <article className="panel metric-card">
               <div className="metric-header">
@@ -970,9 +699,98 @@ export default function App() {
             </article>
           </section>
 
+          <section className="panel charge-control-bar" aria-label="Home Charging Control">
+            <div className="charge-control-info">
+              <div className="section-label">Home Session (No GPS) &amp; Controller Mode</div>
+              <div className="charge-control-title-row">
+                <strong>
+                  {telemetry.home_charging_active
+                    ? 'Charging at Home'
+                    : telemetry.manual_home_charge
+                      ? 'At Home (Paused / Waiting)'
+                      : 'Not Marked at Home'}
+                </strong>
+                <span
+                  className={`status-badge ${
+                    telemetry.home_charging_active
+                      ? 'badge-ok'
+                      : telemetry.manual_home_charge
+                        ? 'badge-info'
+                        : 'badge-muted'
+                  }`}
+                >
+                  <span className="dot" />
+                  <span>{telemetry.manual_home_charge ? 'At Home: ON' : 'At Home: OFF'}</span>
+                </span>
+                <span
+                  className={`status-badge ${
+                    victronControlEnabled ? 'badge-info' : 'badge-warn'
+                  }`}
+                >
+                  <span className="dot" />
+                  <span>
+                    {victronControlEnabled ? 'Victron ESS Control: ON' : 'External Controlled'}
+                  </span>
+                </span>
+              </div>
+              <p className="charge-control-desc">
+                Press <strong>Charge</strong> when plugged in at home (no GPS needed). If an
+                external controller pauses charging, the home session stays armed until you press{' '}
+                <strong>Off</strong>. Victron GX always sees the charger regardless of mode.
+              </p>
+              <div className="victron-ref-box">
+                <strong>Victron ESS Reference:</strong>{' '}
+                {victronControlEnabled
+                  ? 'Victron ESS control enabled — monitoring Car API (read-only on Volvo Energy API v2).'
+                  : 'Default is External Controlled (e.g. Frank Energie). '}
+                {typeof telemetry.last_victron_limit_w === 'number'
+                  ? `Last GX limit: ${Math.round(telemetry.last_victron_limit_w)} W.`
+                  : 'When enabled in the future, Victron ESS would send power/current limits (0 W to pause, min–max W to charge).'}
+                {telemetry.last_victron_command_note ? ` ${telemetry.last_victron_command_note}` : ''}
+              </div>
+              {chargeError && <span className="poll-error">{chargeError}</span>}
+              {victronCtrlError && <span className="poll-error">{victronCtrlError}</span>}
+            </div>
+            <div className="charge-control-actions">
+              <div className="charge-btn-pair">
+                <button
+                  type="button"
+                  id="charge-on-button"
+                  className={`btn btn-charge ${telemetry.manual_home_charge ? 'btn-charge-active' : ''}`}
+                  onClick={() => handleSetCharge(true)}
+                  disabled={chargeBusy || Boolean(telemetry.manual_home_charge)}
+                >
+                  {chargeBusy && !telemetry.manual_home_charge ? 'Updating…' : 'Charge'}
+                </button>
+                <button
+                  type="button"
+                  id="charge-off-button"
+                  className={`btn btn-charge-off ${!telemetry.manual_home_charge ? 'btn-charge-off-active' : ''}`}
+                  onClick={() => handleSetCharge(false)}
+                  disabled={chargeBusy || !telemetry.manual_home_charge}
+                >
+                  {chargeBusy && telemetry.manual_home_charge ? 'Updating…' : 'Off'}
+                </button>
+              </div>
+              <button
+                type="button"
+                id="victron-control-button"
+                className={`btn btn-sm ${victronControlEnabled ? 'btn-ctrl-on' : 'btn-ctrl-off'}`}
+                onClick={handleToggleVictronControl}
+                disabled={victronCtrlBusy}
+              >
+                {victronCtrlBusy
+                  ? 'Updating…'
+                  : victronControlEnabled
+                    ? 'Controller: Victron ESS'
+                    : 'Controller: External (Default)'}
+              </button>
+            </div>
+          </section>
+
           <section className="panel oauth-panel" aria-label="Car Account Setup">
-            <div className="log-toolbar">
-              <div className="log-toolbar-left">
+            <div className="collapsible-header">
+              <div className="collapsible-title-group">
                 <span className="log-toolbar-title">Car Account Setup</span>
                 <select
                   id="car-provider-select"
@@ -1002,7 +820,7 @@ export default function App() {
                           : 'Connected (Test Token)'
                         : oauthStatus?.has_client_creds
                           ? 'Login Needed'
-                          : 'Token / Credentials Needed'}
+                          : 'Setup Needed'}
                     </span>
                   </span>
                 ) : (
@@ -1012,173 +830,346 @@ export default function App() {
                   </span>
                 )}
               </div>
-              {selectedCarProvider === 'volvo' && oauthStatus?.token_expires_at && (
-                <span className="oauth-meta">
-                  Access token expires {formatTime(oauthStatus.token_expires_at)}
-                  {oauthStatus.has_refresh_token ? ' · Refresh token saved' : ''}
-                </span>
-              )}
+              <button
+                type="button"
+                className="btn btn-sm"
+                onClick={() => setCarSetupOpen(!isCarSetupExpanded)}
+              >
+                {isCarSetupExpanded ? 'Hide' : 'Configure'}
+              </button>
             </div>
 
-            {selectedCarProvider === 'volvo' ? (
-              <>
-                <div className="volvo-mode-tabs" role="tablist" aria-label="Volvo connection method">
-                  <button
-                    type="button"
-                    role="tab"
-                    aria-selected={volvoAuthMode === 'test_token'}
-                    className={`btn btn-sm ${volvoAuthMode === 'test_token' ? 'btn-ctrl-on' : ''}`}
-                    onClick={() => handleVolvoAuthModeChange('test_token')}
-                  >
-                    Option 1 · Test Access Token
-                  </button>
-                  <button
-                    type="button"
-                    role="tab"
-                    aria-selected={volvoAuthMode === 'oauth'}
-                    className={`btn btn-sm ${volvoAuthMode === 'oauth' ? 'btn-ctrl-on' : ''}`}
-                    onClick={() => handleVolvoAuthModeChange('oauth')}
-                  >
-                    Option 2 · OAuth2 (Published App)
-                  </button>
-                </div>
-
-                {volvoAuthMode === 'test_token' ? (
-                  <>
-                    <p className="charge-control-desc">
-                      Quick test without publishing your app: in Home Assistant Configuration set{' '}
-                      <code>enable_volvo: true</code>, <code>volvo_vin</code>, and{' '}
-                      <code>volvo_api_key</code>. Grab a temporary token at{' '}
-                      <a
-                        href="https://developer.volvocars.com/apis/test-access-tokens/"
-                        target="_blank"
-                        rel="noreferrer"
-                      >
-                        Volvo Test Access Tokens ↗
-                      </a>{' '}
-                      (<strong>My Volvo car</strong> → Energy API) and paste it below — no restart
-                      needed when refreshing it.
-                    </p>
-                    <div className="oauth-grid">
-                      <div className="oauth-field">
-                        <label htmlFor="volvo-direct-token-input">Volvo Test Access Token</label>
-                        <div className="oauth-input-row">
-                          <input
-                            id="volvo-direct-token-input"
-                            type="password"
-                            className="text-input oauth-input"
-                            value={directTokenInput}
-                            onChange={(e) => setDirectTokenInput(e.target.value)}
-                            placeholder="Paste access token (with or without Bearer prefix)"
-                          />
-                          <button
-                            type="button"
-                            className="btn btn-sm btn-charge-active"
-                            onClick={handleSaveDirectToken}
-                            disabled={oauthBusy || !directTokenInput.trim()}
-                          >
-                            {oauthBusy ? 'Saving…' : 'Save & Poll Now'}
-                          </button>
-                        </div>
+            {isCarSetupExpanded && (
+              selectedCarProvider === 'volvo' ? (
+                <>
+                  <p className="charge-control-desc">
+                    Connect with <strong>OAuth2</strong>: set <code>enable_volvo: true</code>,{' '}
+                    <code>volvo_vin</code>, <code>volvo_api_key</code>,{' '}
+                    <code>volvo_client_id</code>, and <code>volvo_client_secret</code> in Home
+                    Assistant Configuration (leave <code>volvo_refresh_token</code> blank), then
+                    authorize your Volvo ID below.
+                  </p>
+                  <div className="oauth-grid">
+                    <div className="oauth-field">
+                      <label htmlFor="oauth-redirect-uri">Redirect URI (must match Volvo Developer Portal)</label>
+                      <div className="oauth-input-row">
+                        <input
+                          id="oauth-redirect-uri"
+                          type="text"
+                          className="text-input oauth-input"
+                          value={oauthRedirectUri}
+                          onChange={(e) => setOauthRedirectUri(e.target.value)}
+                          placeholder="https://my.home-assistant.io/redirect/oauth"
+                        />
+                        <button
+                          type="button"
+                          className="btn btn-sm"
+                          onClick={handleGenerateOAuthUrl}
+                          disabled={oauthBusy || !oauthStatus?.has_client_creds}
+                        >
+                          Generate Login Link
+                        </button>
                       </div>
-                      {oauthFeedback && (
-                        <div className={`pair-feedback ${oauthFeedback.ok ? 'pair-feedback-ok' : 'pair-feedback-err'}`}>
-                          {oauthFeedback.text}
+                    </div>
+                    {oauthAuthUrl && (
+                      <div className="oauth-link-row">
+                        <a
+                          href={oauthAuthUrl}
+                          target="_blank"
+                          rel="noreferrer"
+                          className="btn btn-sm btn-ctrl-on"
+                        >
+                          Open Volvo Login ↗
+                        </a>
+                        <span className="oauth-meta">
+                          After signing in, copy the full URL from your browser address bar and paste it below.
+                        </span>
+                      </div>
+                    )}
+                    <div className="oauth-field">
+                      <label htmlFor="oauth-code-input">Redirected Callback URL or Authorization Code</label>
+                      <div className="oauth-input-row">
+                        <input
+                          id="oauth-code-input"
+                          type="text"
+                          className="text-input oauth-input"
+                          value={oauthCodeInput}
+                          onChange={(e) => setOauthCodeInput(e.target.value)}
+                          placeholder="Paste https://my.home-assistant.io/redirect/oauth?code=...&state=..."
+                        />
+                        <button
+                          type="button"
+                          className="btn btn-sm btn-charge-active"
+                          onClick={handleExchangeOAuthCode}
+                          disabled={oauthBusy || !oauthCodeInput.trim() || !oauthStatus?.has_client_creds}
+                        >
+                          {oauthBusy ? 'Connecting…' : 'Connect Car Account'}
+                        </button>
+                      </div>
+                    </div>
+
+                    <div className="collapsible-sub">
+                      <button
+                        type="button"
+                        className="btn btn-sm collapsible-sub-toggle"
+                        onClick={() => setTestTokenOpen((prev) => !prev)}
+                      >
+                        {testTokenOpen ? 'Hide Test Access Token' : 'Test Access Token (optional override)'}
+                      </button>
+                      {testTokenOpen && (
+                        <div className="oauth-field">
+                          <label htmlFor="volvo-direct-token-input">
+                            If filled, PowerFlowCharger uses this token directly (grab one at{' '}
+                            <a
+                              href="https://developer.volvocars.com/apis/test-access-tokens/"
+                              target="_blank"
+                              rel="noreferrer"
+                            >
+                              Volvo Test Access Tokens ↗
+                            </a>
+                            ).
+                          </label>
+                          <div className="oauth-input-row">
+                            <input
+                              id="volvo-direct-token-input"
+                              type="password"
+                              className="text-input oauth-input"
+                              value={directTokenInput}
+                              onChange={(e) => setDirectTokenInput(e.target.value)}
+                              placeholder="Paste access token (with or without Bearer prefix)"
+                            />
+                            <button
+                              type="button"
+                              className="btn btn-sm btn-charge-active"
+                              onClick={handleSaveDirectToken}
+                              disabled={oauthBusy || !directTokenInput.trim()}
+                            >
+                              {oauthBusy ? 'Saving…' : 'Use Token & Poll'}
+                            </button>
+                          </div>
                         </div>
                       )}
                     </div>
-                  </>
-                ) : (
-                  <>
-                    <p className="charge-control-desc">
-                      Permanent login (once your Volvo app is published): set{' '}
-                      <code>enable_volvo: true</code>, <code>volvo_vin</code>,{' '}
-                      <code>volvo_api_key</code>, <code>volvo_client_id</code>, and{' '}
-                      <code>volvo_client_secret</code> in Home Assistant Configuration (leave{' '}
-                      <code>volvo_refresh_token</code> blank), then connect your Volvo ID below.
-                    </p>
-                    <div className="oauth-grid">
-                      <div className="oauth-field">
-                        <label htmlFor="oauth-redirect-uri">Redirect URI (must match Volvo Developer Portal)</label>
-                        <div className="oauth-input-row">
-                          <input
-                            id="oauth-redirect-uri"
-                            type="text"
-                            className="text-input oauth-input"
-                            value={oauthRedirectUri}
-                            onChange={(e) => setOauthRedirectUri(e.target.value)}
-                            placeholder="https://my.home-assistant.io/redirect/oauth"
-                          />
-                          <button
-                            type="button"
-                            className="btn btn-sm"
-                            onClick={handleGenerateOAuthUrl}
-                            disabled={oauthBusy || !oauthStatus?.has_client_creds}
-                          >
-                            Generate Login Link
-                          </button>
-                        </div>
+
+                    {oauthFeedback && (
+                      <div className={`pair-feedback ${oauthFeedback.ok ? 'pair-feedback-ok' : 'pair-feedback-err'}`}>
+                        {oauthFeedback.text}
                       </div>
-                      {oauthAuthUrl && (
-                        <div className="oauth-link-row">
-                          <a
-                            href={oauthAuthUrl}
-                            target="_blank"
-                            rel="noreferrer"
-                            className="btn btn-sm btn-ctrl-on"
-                          >
-                            Open Volvo Login ↗
-                          </a>
-                          <span className="oauth-meta">
-                            After signing in, copy the full URL from your browser address bar and paste it below.
+                    )}
+                  </div>
+                </>
+              ) : (
+                <div className="oauth-experimental-box">
+                  <p className="charge-control-desc">
+                    <strong>Tesla (Experimental)</strong> — UI preview only; backend adapter is not
+                    active yet. When enabled, connecting Tesla via the official{' '}
+                    <strong>Tesla Fleet API</strong> will require:
+                  </p>
+                  <ul className="oauth-req-list">
+                    <li><code>TESLA_VIN</code> — Your vehicle VIN</li>
+                    <li><code>TESLA_CLIENT_ID</code> &amp; <code>TESLA_CLIENT_SECRET</code> — From Tesla Developer Portal</li>
+                    <li><code>TESLA_REGION</code> — Regional Fleet API endpoint (<code>eu</code> / <code>na</code> / <code>ap</code>)</li>
+                    <li>OAuth2 scopes: <code>openid offline_access vehicle_device_data vehicle_charging_cmds</code></li>
+                    <li>Virtual key paired to the vehicle (required by Tesla for charge start/stop &amp; amp commands)</li>
+                  </ul>
+                </div>
+              )
+            )}
+          </section>
+
+          <section className="panel pairing-card" aria-label="EEBUS Pairing">
+            <div className="collapsible-header">
+              <div className="collapsible-title-group">
+                <span className="log-toolbar-title">EEBUS SHIP / SPINE Endpoint</span>
+                <span
+                  id="victron-pairing-badge"
+                  className={`status-badge ${pairingBadgeClass(eebus.pairing_state)}`}
+                >
+                  <span className="dot" />
+                  <span>{eebus.pairing_label || 'Waiting for Pairing'}</span>
+                </span>
+                {pendingPeerCount > 0 && (
+                  <span className="status-badge badge-warn">
+                    <span className="dot" />
+                    <span>{pendingPeerCount} pending</span>
+                  </span>
+                )}
+              </div>
+              <button
+                type="button"
+                className="btn btn-sm"
+                onClick={() => setEebusOpen(!isEebusExpanded)}
+              >
+                {isEebusExpanded ? 'Hide' : 'Details'}
+              </button>
+            </div>
+
+            {isEebusExpanded && (
+              <>
+                <div className="pairing-top">
+                  <div className="pairing-main">
+                    <div className="device-identity-callout" aria-label="Device name advertised to EEBUS EMS">
+                      <div className="callout-label">Look for this device in your EEBUS EMS (e.g. Victron GX → Settings → EEBUS)</div>
+                      <div className="callout-row">
+                        <div className="callout-name-group">
+                          <span className="callout-device-name" id="eebus-device-name">
+                            {deviceName}
+                          </span>
+                          <span className="status-badge badge-info">
+                            <span className="dot" />
+                            <span>{deviceType}</span>
                           </span>
                         </div>
-                      )}
-                      <div className="oauth-field">
-                        <label htmlFor="oauth-code-input">Redirected Callback URL or Authorization Code</label>
-                        <div className="oauth-input-row">
-                          <input
-                            id="oauth-code-input"
-                            type="text"
-                            className="text-input oauth-input"
-                            value={oauthCodeInput}
-                            onChange={(e) => setOauthCodeInput(e.target.value)}
-                            placeholder="Paste https://my.home-assistant.io/redirect/oauth?code=...&state=..."
-                          />
-                          <button
-                            type="button"
-                            className="btn btn-sm btn-charge-active"
-                            onClick={handleExchangeOAuthCode}
-                            disabled={oauthBusy || !oauthCodeInput.trim() || !oauthStatus?.has_client_creds}
-                          >
-                            {oauthBusy ? 'Connecting…' : 'Connect Car Account'}
-                          </button>
-                        </div>
+                        <button
+                          type="button"
+                          id="copy-name-button"
+                          className={`btn btn-sm ${copiedName ? 'btn-copied' : ''}`}
+                          onClick={handleCopyDeviceName}
+                        >
+                          {copiedName ? 'Copied Name' : 'Copy Name'}
+                        </button>
                       </div>
-                      {oauthFeedback && (
-                        <div className={`pair-feedback ${oauthFeedback.ok ? 'pair-feedback-ok' : 'pair-feedback-err'}`}>
-                          {oauthFeedback.text}
-                        </div>
-                      )}
+                      <div className="callout-meta">
+                        Brand: <strong className="mono">{brandName}</strong> · Model:{' '}
+                        <strong className="mono">{modelName}</strong> · mDNS:{' '}
+                        <strong className="mono">_ship._tcp</strong>
+                      </div>
                     </div>
-                  </>
+
+                    <div className="ski-row">
+                      <code className="ski-box" id="eebus-ski-value">
+                        {eebus.ski_formatted || eebus.ski || 'Initializing certificate...'}
+                      </code>
+                      <button
+                        type="button"
+                        id="copy-ski-button"
+                        className={`btn ${copied ? 'btn-copied' : ''}`}
+                        onClick={handleCopySKI}
+                        disabled={!eebus.ski}
+                      >
+                        {copied ? 'Copied SKI' : 'Copy SKI'}
+                      </button>
+                    </div>
+                  </div>
+
+                  <div className="pairing-side">
+                    <div className="meta-item">
+                      <span>SHIP ID:</span>
+                      <strong className="mono">{eebus.ship_id || '—'}</strong>
+                    </div>
+                    <button
+                      type="button"
+                      id="open-guide-button"
+                      className="btn btn-sm"
+                      onClick={() => switchTab('guide')}
+                    >
+                      Pairing Guide →
+                    </button>
+                  </div>
+                </div>
+
+                <div className="pairing-meta-grid">
+                  <div className="meta-item">
+                    <span>SHIP Port:</span>
+                    <strong className="mono">{eebus.port || 4712}</strong>
+                  </div>
+                  <div className="meta-item">
+                    <span>Auto-Accept:</span>
+                    <strong>{eebus.auto_accept ? 'Enabled' : 'Manual'}</strong>
+                  </div>
+                  <div className="meta-item">
+                    <span>Use Cases:</span>
+                    <strong className="mono">{(eebus.use_cases || []).join(' · ') || '—'}</strong>
+                  </div>
+                  <div className="meta-item">
+                    <span>Operating Mode:</span>
+                    <strong>{telemetry.operating_label || 'Standby'}</strong>
+                  </div>
+                </div>
+
+                {Array.isArray(eebus.connected_peers) && eebus.connected_peers.length > 0 && (
+                  <div className="peer-list" aria-label="Paired Peers">
+                    {eebus.connected_peers.map((peer) => (
+                      <div className="peer-pill" key={peer.ski}>
+                        <span>{peer.connected ? 'Connected:' : 'Trusted:'}</span>
+                        <span className="mono">{peer.ship_id || peer.ski.slice(0, 12)}</span>
+                      </div>
+                    ))}
+                  </div>
+                )}
+
+                {Array.isArray(eebus.pending_peers) && eebus.pending_peers.length > 0 && (
+                  <div className="discovered-section" aria-label="Pending Trust Requests">
+                    <div className="section-label">Pending Trust Requests (Manual Approval)</div>
+                    <div className="discovered-list">
+                      {eebus.pending_peers.map((peer) => {
+                        const skiKey = String(peer.ski || '').toLowerCase();
+                        const isBusy = pairingBusySki === skiKey;
+                        return (
+                          <div className="discovered-row pending-row" key={peer.ski}>
+                            <div className="discovered-info">
+                              <div className="discovered-name">
+                                <strong>{peer.ship_id || 'Incoming EEBUS Device'}</strong>
+                                <span className="discovered-meta">Waiting for approval</span>
+                              </div>
+                              <code className="discovered-ski">{peer.ski}</code>
+                            </div>
+                            <button
+                              type="button"
+                              className="btn btn-sm btn-charge-active"
+                              onClick={() => handlePairService({ ski: peer.ski, name: peer.ship_id || '' })}
+                              disabled={!peer.ski || isBusy}
+                            >
+                              {isBusy ? 'Approving…' : 'Trust / Approve'}
+                            </button>
+                          </div>
+                        );
+                      })}
+                    </div>
+                  </div>
+                )}
+
+                {Array.isArray(eebus.discovered_services) && eebus.discovered_services.length > 0 && (
+                  <div className="discovered-section" aria-label="Discovered EEBUS Devices">
+                    <div className="section-label">Discovered EEBUS Devices (mDNS)</div>
+                    <div className="discovered-list">
+                      {eebus.discovered_services.map((svc) => {
+                        const skiKey = String(svc.ski || '').toLowerCase();
+                        const isConnected = (eebus.connected_peers || []).some(
+                          (peer) => String(peer.ski || '').toLowerCase() === skiKey && peer.connected
+                        );
+                        const isBusy = pairingBusySki === skiKey;
+                        return (
+                          <div className="discovered-row" key={svc.ski || svc.name}>
+                            <div className="discovered-info">
+                              <div className="discovered-name">
+                                <strong>{svc.name || 'Unknown EEBUS Device'}</strong>
+                                <span className="discovered-meta">
+                                  {[svc.brand, svc.model, svc.type].filter(Boolean).join(' · ') || 'EEBUS peer'}
+                                </span>
+                              </div>
+                              <code className="discovered-ski">{svc.ski || '—'}</code>
+                            </div>
+                            <button
+                              type="button"
+                              className={`btn btn-sm ${isConnected ? 'btn-copied' : ''}`}
+                              onClick={() => handlePairService(svc)}
+                              disabled={!svc.ski || isBusy}
+                            >
+                              {isBusy ? 'Connecting…' : isConnected ? 'Connected' : 'Pair / Connect'}
+                            </button>
+                          </div>
+                        );
+                      })}
+                    </div>
+                    {pairFeedback && (
+                      <div className={`pair-feedback ${pairFeedback.ok ? 'pair-feedback-ok' : 'pair-feedback-err'}`}>
+                        {pairFeedback.text}
+                      </div>
+                    )}
+                  </div>
                 )}
               </>
-            ) : (
-              <div className="oauth-experimental-box">
-                <p className="charge-control-desc">
-                  <strong>Tesla (Experimental)</strong> — UI preview only; backend adapter is not
-                  active yet. When enabled, connecting Tesla via the official{' '}
-                  <strong>Tesla Fleet API</strong> will require:
-                </p>
-                <ul className="oauth-req-list">
-                  <li><code>TESLA_VIN</code> — Your vehicle VIN</li>
-                  <li><code>TESLA_CLIENT_ID</code> &amp; <code>TESLA_CLIENT_SECRET</code> — From Tesla Developer Portal</li>
-                  <li><code>TESLA_REGION</code> — Regional Fleet API endpoint (<code>eu</code> / <code>na</code> / <code>ap</code>)</li>
-                  <li>OAuth2 scopes: <code>openid offline_access vehicle_device_data vehicle_charging_cmds</code></li>
-                  <li>Virtual key paired to the vehicle (required by Tesla for charge start/stop &amp; amp commands)</li>
-                </ul>
-              </div>
             )}
           </section>
 
@@ -1325,17 +1316,18 @@ export default function App() {
       ) : (
         <main id="guide-page" className="guide-stack" aria-label="How It Works and Pairing Guide">
           <section className="panel guide-card">
-            <div className="section-label">Victron GX Device Identity</div>
+            <div className="section-label">EEBUS Device Identity</div>
             <div className="guide-card-header">
-              <h2>What You Will See on Victron GX</h2>
+              <h2>What Your EEBUS EMS Will See</h2>
               <span className="status-badge badge-info">
                 <span className="dot" />
                 <span>Live from /api/status</span>
               </span>
             </div>
             <p className="guide-lead">
-              When Victron GX scans the local network over mDNS (<code>_ship._tcp</code>), match these
-              exact identity fields before approving the pairing request.
+              When an EEBUS Energy Management System (for example, Victron GX) scans the local
+              network over mDNS (<code>_ship._tcp</code>), match these exact identity fields before
+              approving the pairing request.
             </p>
 
             <div className="guide-identity-grid">
@@ -1400,7 +1392,7 @@ export default function App() {
 
           <section className="panel guide-card">
             <div className="section-label">Step-by-Step Setup</div>
-            <h2>4-Step Victron GX Pairing Walkthrough (Venus OS v3.80+)</h2>
+            <h2>4-Step EEBUS EMS Pairing Walkthrough</h2>
             <ol className="guide-steps">
               <li className="guide-step">
                 <span className="step-num">1</span>
@@ -1410,18 +1402,18 @@ export default function App() {
                     Run the container with <code>network_mode: host</code> (or Home Assistant OS{' '}
                     <code>host_network: true</code>) so mDNS discovery (<code>UDP 5353</code>) and
                     the SHIP TLS WebSocket server (<code>TCP {eebus.port || 4712}</code>) are
-                    reachable directly from the Victron GX device.
+                    reachable directly from your EEBUS EMS (e.g. Victron GX).
                   </p>
                 </div>
               </li>
               <li className="guide-step">
                 <span className="step-num">2</span>
                 <div>
-                  <strong>Open EEBUS settings on Victron GX</strong>
+                  <strong>Open EEBUS settings on your EMS</strong>
                   <p>
-                    On the GX touch screen or Remote Console, navigate to{' '}
-                    <code>Settings → EEBUS</code> to inspect discovered charging stations on the
-                    local subnet.
+                    On your EMS interface, open its EEBUS pairing or discovery menu to inspect
+                    charging stations on the local subnet (for example, on Victron GX with Venus OS
+                    v3.80+, navigate to <code>Settings → EEBUS</code>).
                   </p>
                 </div>
               </li>
@@ -1439,11 +1431,11 @@ export default function App() {
               <li className="guide-step">
                 <span className="step-num">4</span>
                 <div>
-                  <strong>Click Allow / Pair</strong>
+                  <strong>Approve / Trust the pairing request</strong>
                   <p>
-                    With <code>EEBUS_AUTO_ACCEPT={eebus.auto_accept ? 'true' : 'false'}</code>, the
-                    bridge automatically approves incoming SHIP trust requests in one click and
-                    updates the Dashboard badge to <strong>Paired / Connected</strong>.
+                    {eebus.auto_accept
+                      ? 'With EEBUS_AUTO_ACCEPT=true, PowerFlowCharger automatically approves incoming SHIP trust requests and updates the Dashboard badge to Paired / Connected.'
+                      : 'With EEBUS_AUTO_ACCEPT=false (manual mode), approve the incoming request in your EMS and click Trust / Approve under Pending Trust Requests on the Dashboard.'}
                   </p>
                 </div>
               </li>
@@ -1525,7 +1517,7 @@ export default function App() {
               <div className="rule-example">
                 <strong>Workflow:</strong> Plug in at home → start charging → press{' '}
                 <strong>Charge</strong>. PowerFlowCharger reports an active home charging session
-                to Victron GX. When finished, press <strong>Stop Charge Session</strong>.
+                to your EEBUS EMS (e.g. Victron GX). When finished, press <strong>Off</strong>.
               </div>
             </article>
 
@@ -1550,7 +1542,7 @@ export default function App() {
                   </tr>
                   <tr>
                     <td className="mono">eebus-trusted-peers.json</td>
-                    <td>Saved paired Victron GX peers</td>
+                    <td>Saved paired EEBUS EMS peers</td>
                   </tr>
                   <tr>
                     <td className="mono">volvo_token.json</td>
@@ -1565,7 +1557,7 @@ export default function App() {
               <p className="guide-footnote">
                 <strong>Networking note:</strong> Linux Docker (<code>network_mode: host</code>) and
                 Home Assistant OS (<code>host_network: true</code>) support mDNS multicast for
-                automatic Victron GX discovery. Under Windows <code>wslc</code>, use{' '}
+                automatic EEBUS EMS discovery. Under Windows <code>wslc</code>, use{' '}
                 <code>-p 0.0.0.0:8099:8099</code> to inspect the web UI; full mDNS pairing requires
                 a host-networked Linux container or HAOS add-on.
               </p>
