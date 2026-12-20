@@ -824,4 +824,21 @@ func TestVolvoAdaptivePollingAndOAuthHelper(t *testing.T) {
 	if !st.Configured || !st.HasRefreshToken || !st.HasAccessToken {
 		t.Fatalf("expected configured OAuth status after exchange, got %+v", st)
 	}
+
+	// Direct test-token flow (strips optional Bearer prefix and works without client creds)
+	cfgDirect := testBaseConfig(t)
+	cfgDirect.EnableVolvo = true
+	cfgDirect.VolvoVIN = "YV1TESTVIN0000003"
+	cfgDirect.VolvoAPIKey = "vcc-key"
+	directPoller, err := NewVolvoPoller(cfgDirect, logger, srv.Client())
+	if err != nil {
+		t.Fatalf("NewVolvoPoller (direct) failed: %v", err)
+	}
+	if err := directPoller.SaveDirectAccessToken("Bearer test-token-xyz"); err != nil {
+		t.Fatalf("SaveDirectAccessToken failed: %v", err)
+	}
+	ds := directPoller.OAuthStatus()
+	if !ds.Configured || !ds.HasAccessToken || ds.HasRefreshToken {
+		t.Fatalf("expected direct-token configured status, got %+v", ds)
+	}
 }

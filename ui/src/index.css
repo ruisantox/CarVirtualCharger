@@ -622,6 +622,17 @@ body {
   color: var(--text-secondary);
 }
 
+.volvo-mode-tabs {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 8px;
+}
+
+.charge-control-desc a {
+  color: #7dd3fc;
+  text-decoration: underline;
+}
+
 /* Telemetry Grid */
 .telemetry-grid {
   display: grid;

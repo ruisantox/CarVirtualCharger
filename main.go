@@ -12,7 +12,7 @@ import (
 	"github.com/enbility/spine-go/model"
 )
 
-const appVersion = "1.5.3"
+const appVersion = "1.6.0"
 
 type ServiceMeta struct {
 	Name          string    `json:"name"`
@@ -700,7 +700,7 @@ func main() {
 	// Initialize VolvoPoller whenever client creds exist OR Volvo is enabled,
 	// so the interactive OAuth2 setup helper works even before volvo_token.json exists.
 	var volvoPoller *VolvoPoller
-	if cfg.EnableVolvo || (cfg.VolvoClientID != "" && cfg.VolvoClientSecret != "") {
+	if cfg.EnableVolvo || (cfg.VolvoClientID != "" && cfg.VolvoClientSecret != "") || (cfg.VolvoVIN != "" && cfg.VolvoAPIKey != "") {
 		var vpErr error
 		volvoPoller, vpErr = NewVolvoPoller(cfg, logger, nil)
 		if vpErr != nil {
@@ -711,6 +711,15 @@ func main() {
 	webServer.SetPairHandler(bridge.PairRemoteService)
 	webServer.SetSessionsHandler(sessionStore.List)
 	if volvoPoller != nil {
+		webServer.SetVolvoTokenHandler(func(token string) error {
+			if err := volvoPoller.SaveDirectAccessToken(token); err != nil {
+				return err
+			}
+			if cfg.EnableVolvo && cfg.VolvoVIN != "" && cfg.VolvoAPIKey != "" {
+				state.SetPhase2Status(true, true, "starting", "Direct access token saved; polling Car API (Volvo)")
+			}
+			return nil
+		})
 		webServer.SetVolvoOAuthHandlers(
 			volvoPoller.OAuthStatus,
 			volvoPoller.BuildOAuthAuthURL,
@@ -781,9 +790,9 @@ func main() {
 		state.SetPhase2Status(false, false, "disabled", "disabled (ENABLE_VOLVO=false)")
 	} else if volvoPoller == nil {
 		state.SetPhase2Status(true, false, "error", "Failed to initialize Volvo poller")
-	} else if volvoOK, volvoReason := cfg.VolvoConfigured(); !volvoOK && cfg.VolvoVIN != "" && cfg.VolvoAPIKey != "" && cfg.VolvoClientID != "" && cfg.VolvoClientSecret != "" {
-		logger.Infof("volvo", "Phase 2 Car (Volvo) waiting for OAuth2 login in Web UI (no refresh token yet)")
-		state.SetPhase2Status(true, true, "unconfigured", "Complete OAuth2 login in the Web UI (or set volvo_refresh_token)")
+	} else if volvoOK, volvoReason := cfg.VolvoConfigured(); !volvoOK && cfg.VolvoVIN != "" && cfg.VolvoAPIKey != "" {
+		logger.Infof("volvo", "Phase 2 Car (Volvo) waiting for Test Access Token or OAuth2 login in Web UI")
+		state.SetPhase2Status(true, true, "unconfigured", "Paste a Test Access Token or complete OAuth2 login in the Web UI")
 		wg.Add(1)
 		go func() {
 			defer wg.Done()

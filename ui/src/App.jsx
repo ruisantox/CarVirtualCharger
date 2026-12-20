@@ -72,6 +72,14 @@ export default function App() {
   const [oauthCodeInput, setOauthCodeInput] = useState('');
   const [oauthBusy, setOauthBusy] = useState(false);
   const [oauthFeedback, setOauthFeedback] = useState(null);
+  const [volvoAuthMode, setVolvoAuthMode] = useState(() => {
+    try {
+      return window.localStorage.getItem('pfc_volvo_auth_mode') || 'test_token';
+    } catch {
+      return 'test_token';
+    }
+  });
+  const [directTokenInput, setDirectTokenInput] = useState('');
   const [selectedCarProvider, setSelectedCarProvider] = useState(() => {
     try {
       return window.localStorage.getItem('pfc_car_provider') || 'volvo';
@@ -343,6 +351,45 @@ export default function App() {
       window.localStorage.setItem('pfc_car_provider', provider);
     } catch {
       // ignore storage errors
+    }
+  };
+
+  const handleVolvoAuthModeChange = (mode) => {
+    setVolvoAuthMode(mode);
+    setOauthFeedback(null);
+    try {
+      window.localStorage.setItem('pfc_volvo_auth_mode', mode);
+    } catch {
+      // ignore storage errors
+    }
+  };
+
+  const handleSaveDirectToken = async () => {
+    setOauthBusy(true);
+    setOauthFeedback(null);
+    try {
+      const res = await fetch('./api/volvo/token', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ access_token: directTokenInput.trim() }),
+      });
+      const payload = await res.json().catch(() => ({}));
+      if (!res.ok) {
+        throw new Error(payload.error || `HTTP ${res.status}`);
+      }
+      if (payload.oauth) setOauthStatus(payload.oauth);
+      setDirectTokenInput('');
+      setOauthFeedback({
+        ok: true,
+        text: 'Test Access Token saved! Polling Volvo Energy API v2 now — check Live Log Console (car (volvo)).',
+      });
+    } catch (err) {
+      setOauthFeedback({
+        ok: false,
+        text: err instanceof Error ? err.message : 'Failed to save access token',
+      });
+    } finally {
+      setOauthBusy(false);
     }
   };
 
@@ -898,10 +945,12 @@ export default function App() {
                     <span className="dot" />
                     <span>
                       {oauthStatus?.configured
-                        ? 'Connected'
+                        ? oauthStatus?.has_refresh_token
+                          ? 'Connected (OAuth2)'
+                          : 'Connected (Test Token)'
                         : oauthStatus?.has_client_creds
                           ? 'Login Needed'
-                          : 'Add Client ID/Secret in HA'}
+                          : 'Token / Credentials Needed'}
                     </span>
                   </span>
                 ) : (
@@ -921,76 +970,147 @@ export default function App() {
 
             {selectedCarProvider === 'volvo' ? (
               <>
-                <p className="charge-control-desc">
-                  In Home Assistant Configuration, set <code>enable_volvo: true</code>,{' '}
-                  <code>volvo_vin</code>, <code>volvo_api_key</code>,{' '}
-                  <code>volvo_client_id</code>, and <code>volvo_client_secret</code> (leave{' '}
-                  <code>volvo_refresh_token</code> blank), then connect your Volvo ID below.
-                </p>
-                <div className="oauth-grid">
-                  <div className="oauth-field">
-                    <label htmlFor="oauth-redirect-uri">Redirect URI (must match Volvo Developer Portal)</label>
-                    <div className="oauth-input-row">
-                      <input
-                        id="oauth-redirect-uri"
-                        type="text"
-                        className="text-input oauth-input"
-                        value={oauthRedirectUri}
-                        onChange={(e) => setOauthRedirectUri(e.target.value)}
-                        placeholder="http://localhost:8099/callback"
-                      />
-                      <button
-                        type="button"
-                        className="btn btn-sm"
-                        onClick={handleGenerateOAuthUrl}
-                        disabled={oauthBusy || !oauthStatus?.has_client_creds}
-                      >
-                        Generate Login Link
-                      </button>
-                    </div>
-                  </div>
-                  {oauthAuthUrl && (
-                    <div className="oauth-link-row">
+                <div className="volvo-mode-tabs" role="tablist" aria-label="Volvo connection method">
+                  <button
+                    type="button"
+                    role="tab"
+                    aria-selected={volvoAuthMode === 'test_token'}
+                    className={`btn btn-sm ${volvoAuthMode === 'test_token' ? 'btn-ctrl-on' : ''}`}
+                    onClick={() => handleVolvoAuthModeChange('test_token')}
+                  >
+                    Option 1 · Test Access Token
+                  </button>
+                  <button
+                    type="button"
+                    role="tab"
+                    aria-selected={volvoAuthMode === 'oauth'}
+                    className={`btn btn-sm ${volvoAuthMode === 'oauth' ? 'btn-ctrl-on' : ''}`}
+                    onClick={() => handleVolvoAuthModeChange('oauth')}
+                  >
+                    Option 2 · OAuth2 (Published App)
+                  </button>
+                </div>
+
+                {volvoAuthMode === 'test_token' ? (
+                  <>
+                    <p className="charge-control-desc">
+                      Quick test without publishing your app: in Home Assistant Configuration set{' '}
+                      <code>enable_volvo: true</code>, <code>volvo_vin</code>, and{' '}
+                      <code>volvo_api_key</code>. Grab a temporary token at{' '}
                       <a
-                        href={oauthAuthUrl}
+                        href="https://developer.volvocars.com/apis/test-access-tokens/"
                         target="_blank"
                         rel="noreferrer"
-                        className="btn btn-sm btn-ctrl-on"
                       >
-                        Open Volvo Login ↗
-                      </a>
-                      <span className="oauth-meta">
-                        After signing in, copy the full URL from your browser address bar and paste it below.
-                      </span>
+                        Volvo Test Access Tokens ↗
+                      </a>{' '}
+                      (<strong>My Volvo car</strong> → Energy API) and paste it below — no restart
+                      needed when refreshing it.
+                    </p>
+                    <div className="oauth-grid">
+                      <div className="oauth-field">
+                        <label htmlFor="volvo-direct-token-input">Volvo Test Access Token</label>
+                        <div className="oauth-input-row">
+                          <input
+                            id="volvo-direct-token-input"
+                            type="password"
+                            className="text-input oauth-input"
+                            value={directTokenInput}
+                            onChange={(e) => setDirectTokenInput(e.target.value)}
+                            placeholder="Paste access token (with or without Bearer prefix)"
+                          />
+                          <button
+                            type="button"
+                            className="btn btn-sm btn-charge-active"
+                            onClick={handleSaveDirectToken}
+                            disabled={oauthBusy || !directTokenInput.trim()}
+                          >
+                            {oauthBusy ? 'Saving…' : 'Save & Poll Now'}
+                          </button>
+                        </div>
+                      </div>
+                      {oauthFeedback && (
+                        <div className={`pair-feedback ${oauthFeedback.ok ? 'pair-feedback-ok' : 'pair-feedback-err'}`}>
+                          {oauthFeedback.text}
+                        </div>
+                      )}
                     </div>
-                  )}
-                  <div className="oauth-field">
-                    <label htmlFor="oauth-code-input">Redirected Callback URL or Authorization Code</label>
-                    <div className="oauth-input-row">
-                      <input
-                        id="oauth-code-input"
-                        type="text"
-                        className="text-input oauth-input"
-                        value={oauthCodeInput}
-                        onChange={(e) => setOauthCodeInput(e.target.value)}
-                        placeholder="Paste http://localhost:8099/callback?code=...&state=..."
-                      />
-                      <button
-                        type="button"
-                        className="btn btn-sm btn-charge-active"
-                        onClick={handleExchangeOAuthCode}
-                        disabled={oauthBusy || !oauthCodeInput.trim() || !oauthStatus?.has_client_creds}
-                      >
-                        {oauthBusy ? 'Connecting…' : 'Connect Car Account'}
-                      </button>
+                  </>
+                ) : (
+                  <>
+                    <p className="charge-control-desc">
+                      Permanent login (once your Volvo app is published): set{' '}
+                      <code>enable_volvo: true</code>, <code>volvo_vin</code>,{' '}
+                      <code>volvo_api_key</code>, <code>volvo_client_id</code>, and{' '}
+                      <code>volvo_client_secret</code> in Home Assistant Configuration (leave{' '}
+                      <code>volvo_refresh_token</code> blank), then connect your Volvo ID below.
+                    </p>
+                    <div className="oauth-grid">
+                      <div className="oauth-field">
+                        <label htmlFor="oauth-redirect-uri">Redirect URI (must match Volvo Developer Portal)</label>
+                        <div className="oauth-input-row">
+                          <input
+                            id="oauth-redirect-uri"
+                            type="text"
+                            className="text-input oauth-input"
+                            value={oauthRedirectUri}
+                            onChange={(e) => setOauthRedirectUri(e.target.value)}
+                            placeholder="https://my.home-assistant.io/redirect/oauth"
+                          />
+                          <button
+                            type="button"
+                            className="btn btn-sm"
+                            onClick={handleGenerateOAuthUrl}
+                            disabled={oauthBusy || !oauthStatus?.has_client_creds}
+                          >
+                            Generate Login Link
+                          </button>
+                        </div>
+                      </div>
+                      {oauthAuthUrl && (
+                        <div className="oauth-link-row">
+                          <a
+                            href={oauthAuthUrl}
+                            target="_blank"
+                            rel="noreferrer"
+                            className="btn btn-sm btn-ctrl-on"
+                          >
+                            Open Volvo Login ↗
+                          </a>
+                          <span className="oauth-meta">
+                            After signing in, copy the full URL from your browser address bar and paste it below.
+                          </span>
+                        </div>
+                      )}
+                      <div className="oauth-field">
+                        <label htmlFor="oauth-code-input">Redirected Callback URL or Authorization Code</label>
+                        <div className="oauth-input-row">
+                          <input
+                            id="oauth-code-input"
+                            type="text"
+                            className="text-input oauth-input"
+                            value={oauthCodeInput}
+                            onChange={(e) => setOauthCodeInput(e.target.value)}
+                            placeholder="Paste https://my.home-assistant.io/redirect/oauth?code=...&state=..."
+                          />
+                          <button
+                            type="button"
+                            className="btn btn-sm btn-charge-active"
+                            onClick={handleExchangeOAuthCode}
+                            disabled={oauthBusy || !oauthCodeInput.trim() || !oauthStatus?.has_client_creds}
+                          >
+                            {oauthBusy ? 'Connecting…' : 'Connect Car Account'}
+                          </button>
+                        </div>
+                      </div>
+                      {oauthFeedback && (
+                        <div className={`pair-feedback ${oauthFeedback.ok ? 'pair-feedback-ok' : 'pair-feedback-err'}`}>
+                          {oauthFeedback.text}
+                        </div>
+                      )}
                     </div>
-                  </div>
-                  {oauthFeedback && (
-                    <div className={`pair-feedback ${oauthFeedback.ok ? 'pair-feedback-ok' : 'pair-feedback-err'}`}>
-                      {oauthFeedback.text}
-                    </div>
-                  )}
-                </div>
+                  </>
+                )}
               </>
             ) : (
               <div className="oauth-experimental-box">

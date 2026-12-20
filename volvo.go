@@ -211,6 +211,36 @@ func (p *VolvoPoller) OAuthStatus() VolvoOAuthStatus {
 	}
 }
 
+// SaveDirectAccessToken stores a direct/test Volvo access token (stripping any
+// optional "Bearer " prefix) to volvo_token.json and triggers an immediate poll.
+func (p *VolvoPoller) SaveDirectAccessToken(rawToken string) error {
+	token := strings.TrimSpace(rawToken)
+	if strings.HasPrefix(strings.ToLower(token), "bearer ") {
+		token = strings.TrimSpace(token[7:])
+	}
+	if token == "" {
+		return errors.New("access token is required")
+	}
+
+	now := time.Now().UTC()
+	p.mu.Lock()
+	p.tokens.AccessToken = token
+	p.tokens.RefreshToken = ""
+	p.tokens.TokenType = "Bearer"
+	p.tokens.ExpiresAt = time.Time{}
+	p.tokens.UpdatedAt = now
+	p.tokens.SourceRefreshTag = "direct-token"
+	err := p.saveTokensLocked()
+	p.mu.Unlock()
+	if err != nil {
+		return fmt.Errorf("persist Volvo access token: %w", err)
+	}
+
+	p.logger.Infof("volvo", "Saved direct Volvo access token via Web UI; triggering poll")
+	p.TriggerPoll()
+	return nil
+}
+
 // BuildOAuthAuthURL generates the Volvo Keycloak authorization URL and stores a
 // short-lived CSRF state nonce.
 func (p *VolvoPoller) BuildOAuthAuthURL(redirectURI string) (string, string, error) {
@@ -588,6 +618,14 @@ func (p *VolvoPoller) PollOnce(ctx context.Context) (VolvoState, error) {
 	}
 
 	if resp.StatusCode == http.StatusUnauthorized {
+		p.mu.Lock()
+		canRefresh := p.canRefreshLocked()
+		p.mu.Unlock()
+		if !canRefresh {
+			errMsg := "Volvo access token expired or invalid (401) — paste a fresh Test Access Token in Car Account Setup or connect via OAuth2"
+			state.LastError = errMsg
+			return state, errors.New(errMsg)
+		}
 		p.logger.Warnf("volvo", "Energy API returned 401; attempting OAuth2 token refresh")
 		refreshedToken, refreshErr := p.ensureAccessToken(ctx, true)
 		if refreshErr != nil {

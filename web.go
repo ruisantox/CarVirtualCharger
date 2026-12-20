@@ -30,6 +30,11 @@ type WebServer struct {
 	volvoOAuthStatusFn func() VolvoOAuthStatus
 	volvoOAuthURLFn    func(redirectURI string) (string, string, error)
 	volvoOAuthExchFn   func(ctx context.Context, code, redirectURI, state string) error
+	volvoTokenSaveFn   func(token string) error
+}
+
+func (ws *WebServer) SetVolvoTokenHandler(fn func(token string) error) {
+	ws.volvoTokenSaveFn = fn
 }
 
 func (ws *WebServer) SetVolvoOAuthHandlers(
@@ -83,6 +88,7 @@ func NewWebServer(cfg Config, logger *RingLogger, state *AppState) (*WebServer, 
 	mux.HandleFunc("GET /api/volvo/oauth/status", ws.handleVolvoOAuthStatus)
 	mux.HandleFunc("GET /api/volvo/oauth/url", ws.handleVolvoOAuthURL)
 	mux.HandleFunc("POST /api/volvo/oauth/exchange", ws.handleVolvoOAuthExchange)
+	mux.HandleFunc("POST /api/volvo/token", ws.handleVolvoDirectToken)
 	mux.Handle("/", ws.handleStatic())
 
 	ws.server = &http.Server{
@@ -268,6 +274,32 @@ func (ws *WebServer) handleVolvoOAuthExchange(w http.ResponseWriter, r *http.Req
 	}
 	writeJSON(w, http.StatusOK, map[string]any{
 		"status": "connected",
+		"oauth":  status,
+	})
+}
+
+func (ws *WebServer) handleVolvoDirectToken(w http.ResponseWriter, r *http.Request) {
+	if ws.volvoTokenSaveFn == nil {
+		writeJSON(w, http.StatusServiceUnavailable, map[string]string{"error": "Volvo token handler unavailable (enable Volvo and set volvo_vin + volvo_api_key)"})
+		return
+	}
+	var req struct {
+		AccessToken string `json:"access_token"`
+	}
+	if err := json.NewDecoder(http.MaxBytesReader(w, r.Body, 16384)).Decode(&req); err != nil {
+		writeJSON(w, http.StatusBadRequest, map[string]string{"error": "invalid JSON body"})
+		return
+	}
+	if err := ws.volvoTokenSaveFn(req.AccessToken); err != nil {
+		writeJSON(w, http.StatusBadRequest, map[string]string{"error": err.Error()})
+		return
+	}
+	status := VolvoOAuthStatus{}
+	if ws.volvoOAuthStatusFn != nil {
+		status = ws.volvoOAuthStatusFn()
+	}
+	writeJSON(w, http.StatusOK, map[string]any{
+		"status": "token_saved",
 		"oauth":  status,
 	})
 }
