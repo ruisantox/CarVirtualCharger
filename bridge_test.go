@@ -44,6 +44,7 @@ func testBaseConfig(t *testing.T) Config {
 		LogLevel:              LevelDebug,
 		WebPort:               webPort,
 		EEBUSPort:             eebusPort,
+		EEBUSDeviceName:       "CarVirtualCharger",
 		EEBUSVendorCode:       "CarVirtualCharger",
 		EEBUSBrand:            "VirtualEVSE",
 		EEBUSModel:            "CarVirtualCharger",
@@ -108,6 +109,9 @@ func TestEEBUSBridgeSetupAndTelemetry(t *testing.T) {
 	if len(bridge.SKI()) != 40 {
 		t.Fatalf("invalid bridge SKI: %q", bridge.SKI())
 	}
+	if bridge.MDNSServiceName() != "CarVirtualCharger" {
+		t.Fatalf("expected MDNSServiceName CarVirtualCharger, got %q", bridge.MDNSServiceName())
+	}
 	if !bridge.AllowWaitingForTrust(shipapi.NewServiceIdentity(bridge.SKI(), "", "remote-gx")) {
 		t.Fatalf("expected AllowWaitingForTrust to return true")
 	}
@@ -116,6 +120,14 @@ func TestEEBUSBridgeSetupAndTelemetry(t *testing.T) {
 	evseEntity := localDev.EntityForType(model.EntityTypeTypeEVSE)
 	if evseEntity == nil {
 		t.Fatalf("expected EVSE entity on local SPINE device")
+	}
+	dcFeature := evseEntity.FeatureOfTypeAndRole(model.FeatureTypeTypeDeviceClassification, model.RoleTypeServer)
+	if dcFeature == nil {
+		t.Fatalf("expected DeviceClassification server feature on EVSE")
+	}
+	dcData, ok := dcFeature.DataCopy(model.FunctionTypeDeviceClassificationManufacturerData).(*model.DeviceClassificationManufacturerDataType)
+	if !ok || dcData == nil || dcData.DeviceName == nil || string(*dcData.DeviceName) != "CarVirtualCharger" {
+		t.Fatalf("unexpected EVSE DeviceClassification DeviceName: %+v", dcData)
 	}
 	if !evseEntity.HasUseCaseSupport(model.UseCaseFilterType{
 		Actor:       model.UseCaseActorTypeEVSE,
@@ -476,7 +488,7 @@ func TestWebServerEndpointsAndSSE(t *testing.T) {
 	logger.Infof("core", "initial test log line")
 
 	state := NewAppState(cfg)
-	state.SetEEBUSIdentity("0123456789abcdef0123456789abcdef01234567", "VirtualEVSE-CarVirtualCharger-CVC-TEST-01")
+	state.SetEEBUSIdentity("0123456789abcdef0123456789abcdef01234567", "VirtualEVSE-CarVirtualCharger-CVC-TEST-01", "CarVirtualCharger")
 	state.SetPhase1Status("running", "EEBUS active")
 
 	ws, err := NewWebServer(cfg, logger, state)
@@ -517,6 +529,13 @@ func TestWebServerEndpointsAndSSE(t *testing.T) {
 	_ = resp.Body.Close()
 	if snap.EEBUS.SKI != "0123456789abcdef0123456789abcdef01234567" {
 		t.Fatalf("unexpected SKI in /api/status: %q", snap.EEBUS.SKI)
+	}
+	if snap.EEBUS.DeviceName != "CarVirtualCharger" ||
+		snap.EEBUS.MDNSServiceName != "CarVirtualCharger" ||
+		snap.EEBUS.Brand != "VirtualEVSE" ||
+		snap.EEBUS.Model != "CarVirtualCharger" ||
+		snap.EEBUS.DeviceType != "ChargingStation" {
+		t.Fatalf("unexpected EEBUS identity in /api/status: %+v", snap.EEBUS)
 	}
 
 	// 3. /api/logs
@@ -579,6 +598,7 @@ func TestConfigOptionsJSONFallback(t *testing.T) {
 	dir := t.TempDir()
 	optionsJSON := `{
 		"log_level": "DEBUG",
+		"eebus_device_name": "Garage Volvo Charger",
 		"enable_volvo": true,
 		"volvo_vin": "yv1test1234567890",
 		"enable_shelly": true,
@@ -598,6 +618,9 @@ func TestConfigOptionsJSONFallback(t *testing.T) {
 	}
 	if cfg.LogLevel != LevelDebug || !cfg.EnableVolvo || cfg.VolvoVIN != "YV1TEST1234567890" {
 		t.Fatalf("unexpected config from options.json: %+v", cfg)
+	}
+	if cfg.EEBUSDeviceName != "Garage Volvo Charger" || cfg.EEBUSModel != "Garage Volvo Charger" {
+		t.Fatalf("expected EEBUSDeviceName and EEBUSModel from options.json, got device_name=%q model=%q", cfg.EEBUSDeviceName, cfg.EEBUSModel)
 	}
 	if !cfg.ShellySinglePhase || cfg.ShellyIP != "10.0.0.99" {
 		t.Fatalf("expected env override on SHELLY_IP and single phase from options.json: %+v", cfg)

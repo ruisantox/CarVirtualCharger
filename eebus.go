@@ -55,9 +55,10 @@ type EEBUSBridge struct {
 	logger *RingLogger
 	state  *AppState
 
-	svc    *service.Service
-	ski    string
-	shipID string
+	svc             *service.Service
+	ski             string
+	shipID          string
+	mdnsServiceName string
 
 	mu            sync.Mutex
 	trustedPeers  map[string]shipapi.ServiceIdentity
@@ -263,7 +264,17 @@ func NewEEBUSBridge(cfg Config, logger *RingLogger, state *AppState) (*EEBUSBrid
 		return nil, fmt.Errorf("create EEBUS configuration: %w", err)
 	}
 
-	eebusCfg.SetAlternateIdentifier(fmt.Sprintf("%s-%s-%s", cfg.EEBUSBrand, cfg.EEBUSModel, cfg.EEBUSSerial))
+	deviceName := strings.TrimSpace(cfg.EEBUSDeviceName)
+	if deviceName == "" {
+		deviceName = strings.TrimSpace(cfg.EEBUSModel)
+	}
+	if deviceName == "" {
+		deviceName = defaultEEBUSDeviceName
+	}
+
+	shipIdent := strings.ReplaceAll(fmt.Sprintf("%s-%s-%s", cfg.EEBUSBrand, cfg.EEBUSModel, cfg.EEBUSSerial), " ", "-")
+	eebusCfg.SetAlternateIdentifier(shipIdent)
+	eebusCfg.SetAlternateMdnsServiceName(deviceName)
 	if len(cfg.EEBUSInterfaces) > 0 {
 		eebusCfg.SetInterfaces(cfg.EEBUSInterfaces)
 	}
@@ -278,16 +289,17 @@ func NewEEBUSBridge(cfg Config, logger *RingLogger, state *AppState) (*EEBUSBrid
 	}
 
 	bridge := &EEBUSBridge{
-		cfg:           cfg,
-		logger:        logger,
-		state:         state,
-		ski:           ski,
-		shipID:        eebusCfg.Identifier(),
-		trustedPeers:  trustedPeers,
-		connectedSKIs: make(map[string]bool),
-		peersFile:     peersFile,
-		evPowerIDs:    make(map[model.ElectricalConnectionPhaseNameType]*model.MeasurementIdType),
-		evCurrentIDs:  make(map[model.ElectricalConnectionPhaseNameType]*model.MeasurementIdType),
+		cfg:             cfg,
+		logger:          logger,
+		state:           state,
+		ski:             ski,
+		shipID:          eebusCfg.Identifier(),
+		mdnsServiceName: eebusCfg.MdnsServiceName(),
+		trustedPeers:    trustedPeers,
+		connectedSKIs:   make(map[string]bool),
+		peersFile:       peersFile,
+		evPowerIDs:      make(map[model.ElectricalConnectionPhaseNameType]*model.MeasurementIdType),
+		evCurrentIDs:    make(map[model.ElectricalConnectionPhaseNameType]*model.MeasurementIdType),
 	}
 
 	svc := service.NewService(eebusCfg, bridge)
@@ -324,12 +336,20 @@ func (b *EEBUSBridge) ShipID() string {
 	return b.shipID
 }
 
+func (b *EEBUSBridge) DeviceName() string {
+	return b.mdnsServiceName
+}
+
+func (b *EEBUSBridge) MDNSServiceName() string {
+	return b.mdnsServiceName
+}
+
 func (b *EEBUSBridge) Start() error {
 	if err := b.svc.Start(); err != nil {
 		return err
 	}
-	b.logger.Infof("eebus", "EEBUS virtual EVSE started (SKI: %s, SHIP ID: %s, Port: %d, mDNS: %s)",
-		b.ski, b.shipID, b.cfg.EEBUSPort, b.cfg.EEBUSMDNSProvider)
+	b.logger.Infof("eebus", "EEBUS virtual EVSE started (Device Name: %s, Brand: %s, Model: %s, SKI: %s, SHIP ID: %s, Port: %d, mDNS: %s)",
+		b.mdnsServiceName, b.cfg.EEBUSBrand, b.cfg.EEBUSModel, b.ski, b.shipID, b.cfg.EEBUSPort, b.cfg.EEBUSMDNSProvider)
 	return nil
 }
 
@@ -371,7 +391,7 @@ func (b *EEBUSBridge) setupEVSEEntity() error {
 	}
 	dcFeature.AddFunctionType(model.FunctionTypeDeviceClassificationManufacturerData, true, false)
 	dcFeature.SetData(model.FunctionTypeDeviceClassificationManufacturerData, &model.DeviceClassificationManufacturerDataType{
-		DeviceName:                     util.Ptr(model.DeviceClassificationStringType(b.cfg.EEBUSModel)),
+		DeviceName:                     util.Ptr(model.DeviceClassificationStringType(b.mdnsServiceName)),
 		DeviceCode:                     util.Ptr(model.DeviceClassificationStringType(b.cfg.EEBUSModel)),
 		SerialNumber:                   util.Ptr(model.DeviceClassificationStringType(b.cfg.EEBUSSerial)),
 		SoftwareRevision:               util.Ptr(model.DeviceClassificationStringType(appVersion)),
@@ -380,8 +400,8 @@ func (b *EEBUSBridge) setupEVSEEntity() error {
 		BrandName:                      util.Ptr(model.DeviceClassificationStringType(b.cfg.EEBUSBrand)),
 		PowerSource:                    util.Ptr(b.powerSourceType()),
 		ManufacturerNodeIdentification: util.Ptr(model.DeviceClassificationStringType(b.shipID)),
-		ManufacturerLabel:              util.Ptr(model.LabelType("Virtual EEBUS EVSE")),
-		ManufacturerDescription:        util.Ptr(model.DescriptionType("CarVirtualCharger EEBUS EVSE Bridge")),
+		ManufacturerLabel:              util.Ptr(model.LabelType(b.mdnsServiceName)),
+		ManufacturerDescription:        util.Ptr(model.DescriptionType(fmt.Sprintf("%s — Virtual EEBUS EVSE Bridge", b.mdnsServiceName))),
 	})
 
 	// DeviceDiagnosis server feature (EVSECC Scenario 2)

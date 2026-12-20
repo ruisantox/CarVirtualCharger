@@ -25,6 +25,7 @@ ports_description:
 options:
   log_level: "INFO"
   eebus_port: 4712
+  eebus_device_name: "CarVirtualCharger"
   eebus_brand: "VirtualEVSE"
   eebus_model: "CarVirtualCharger"
   eebus_serial: "CVC-000001"
@@ -45,6 +46,7 @@ options:
 schema:
   log_level: "list(TRACE|DEBUG|INFO|WARN|ERROR)"
   eebus_port: "port"
+  eebus_device_name: "str"
   eebus_brand: "str"
   eebus_model: "str"
   eebus_serial: "str"

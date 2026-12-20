@@ -14,6 +14,7 @@ const (
 	defaultDataDir            = "/data"
 	defaultWebPort            = 8099
 	defaultEEBUSPort          = 4712
+	defaultEEBUSDeviceName    = "CarVirtualCharger"
 	defaultVolvoTokenURL      = "https://auth.volvocars.com/realms/volvocars/protocol/openid-connect/token"
 	defaultVolvoAPIBaseURL    = "https://api.volvocars.com/energy/v2"
 	defaultVolvoPollSeconds   = 60
@@ -32,6 +33,7 @@ type Config struct {
 
 	// Phase 1: EEBUS Virtual EVSE
 	EEBUSPort         int
+	EEBUSDeviceName   string
 	EEBUSVendorCode   string
 	EEBUSBrand        string
 	EEBUSModel        string
@@ -234,14 +236,17 @@ func LoadConfig() (Config, error) {
 		return Config{}, fmt.Errorf("invalid EEBUS_MDNS_PROVIDER=%q (expected zeroconf, avahi, or all)", mdnsProvider)
 	}
 
+	eebusDeviceName := src.getString("EEBUS_DEVICE_NAME", defaultEEBUSDeviceName)
+
 	cfg := Config{
 		DataDir:               dataDir,
 		LogLevel:              ParseLogLevel(src.getString("LOG_LEVEL", "INFO")),
 		WebPort:               webPort,
 		EEBUSPort:             eebusPort,
+		EEBUSDeviceName:       eebusDeviceName,
 		EEBUSVendorCode:       src.getString("EEBUS_VENDOR_CODE", "CarVirtualCharger"),
 		EEBUSBrand:            src.getString("EEBUS_BRAND", "VirtualEVSE"),
-		EEBUSModel:            src.getString("EEBUS_MODEL", "CarVirtualCharger"),
+		EEBUSModel:            src.getString("EEBUS_MODEL", eebusDeviceName),
 		EEBUSSerial:           src.getString("EEBUS_SERIAL", "CVC-000001"),
 		EEBUSCountry:          src.getString("EEBUS_COUNTRY", "NL"),
 		EEBUSInterfaces:       ifaces,
@@ -276,6 +281,10 @@ func LoadConfig() (Config, error) {
 }
 
 func (c Config) Validate() error {
+	trimmedDeviceName := strings.TrimSpace(c.EEBUSDeviceName)
+	if trimmedDeviceName == "" || len(trimmedDeviceName) > 63 {
+		return fmt.Errorf("EEBUS_DEVICE_NAME must be 1..63 bytes, got %d", len(trimmedDeviceName))
+	}
 	if c.WebPort < 1 || c.WebPort > 65535 {
 		return fmt.Errorf("WEB_PORT must be between 1 and 65535, got %d", c.WebPort)
 	}

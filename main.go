@@ -35,6 +35,12 @@ type ModulesStatus struct {
 }
 
 type EEBUSStatus struct {
+	DeviceName         string              `json:"device_name"`
+	MDNSServiceName    string              `json:"mdns_service_name"`
+	Brand              string              `json:"brand"`
+	Model              string              `json:"model"`
+	Serial             string              `json:"serial"`
+	DeviceType         string              `json:"device_type"`
 	SKI                string              `json:"ski"`
 	SKIFormatted       string              `json:"ski_formatted"`
 	ShipID             string              `json:"ship_id"`
@@ -102,6 +108,10 @@ type AppState struct {
 
 func NewAppState(cfg Config) *AppState {
 	now := time.Now().UTC()
+	deviceName := cfg.EEBUSDeviceName
+	if deviceName == "" {
+		deviceName = cfg.EEBUSModel
+	}
 	st := &AppState{
 		cfg:       cfg,
 		startedAt: now,
@@ -124,11 +134,17 @@ func NewAppState(cfg Config) *AppState {
 			},
 		},
 		eebus: EEBUSStatus{
-			Port:         cfg.EEBUSPort,
-			AutoAccept:   cfg.EEBUSAutoAccept,
-			PairingState: "waiting",
-			PairingLabel: "Waiting for Pairing",
-			UseCases:     []string{"EVSECC", "EVCC", "EVCEM", "EVSOC", "MPC"},
+			DeviceName:      deviceName,
+			MDNSServiceName: deviceName,
+			Brand:           cfg.EEBUSBrand,
+			Model:           cfg.EEBUSModel,
+			Serial:          cfg.EEBUSSerial,
+			DeviceType:      string(model.DeviceTypeTypeChargingStation),
+			Port:            cfg.EEBUSPort,
+			AutoAccept:      cfg.EEBUSAutoAccept,
+			PairingState:    "waiting",
+			PairingLabel:    "Waiting for Pairing",
+			UseCases:        []string{"EVSECC", "EVCC", "EVCEM", "EVSOC", "MPC"},
 		},
 	}
 	st.recomputeLocked()
@@ -168,12 +184,16 @@ func (s *AppState) SetPhase3Status(enabled, configured bool, status, detail stri
 	s.recomputeLocked()
 }
 
-func (s *AppState) SetEEBUSIdentity(ski, shipID string) {
+func (s *AppState) SetEEBUSIdentity(ski, shipID, mdnsServiceName string) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	s.eebus.SKI = ski
 	s.eebus.SKIFormatted = FormatSKI(ski)
 	s.eebus.ShipID = shipID
+	if mdnsServiceName != "" {
+		s.eebus.DeviceName = mdnsServiceName
+		s.eebus.MDNSServiceName = mdnsServiceName
+	}
 }
 
 func (s *AppState) SetEEBUSPeers(pairingState, pairingLabel string, peers []PeerInfo) {
@@ -437,7 +457,7 @@ func main() {
 		logger.Errorf("eebus", "Failed to initialize EEBUS bridge: %v", err)
 		os.Exit(1)
 	}
-	state.SetEEBUSIdentity(bridge.SKI(), bridge.ShipID())
+	state.SetEEBUSIdentity(bridge.SKI(), bridge.ShipID(), bridge.MDNSServiceName())
 
 	if err := bridge.Start(); err != nil {
 		logger.Errorf("eebus", "Failed to start EEBUS bridge: %v", err)

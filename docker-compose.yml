@@ -16,6 +16,7 @@ services:
       LOG_LEVEL: ${LOG_LEVEL:-INFO}
       WEB_PORT: ${WEB_PORT:-8099}
       EEBUS_PORT: ${EEBUS_PORT:-4712}
+      EEBUS_DEVICE_NAME: ${EEBUS_DEVICE_NAME:-CarVirtualCharger}
       EEBUS_VENDOR_CODE: ${EEBUS_VENDOR_CODE:-CarVirtualCharger}
       EEBUS_BRAND: ${EEBUS_BRAND:-VirtualEVSE}
       EEBUS_MODEL: ${EEBUS_MODEL:-CarVirtualCharger}

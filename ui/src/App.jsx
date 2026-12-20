@@ -57,6 +57,10 @@ export default function App() {
   const [status, setStatus] = useState(null);
   const [statusError, setStatusError] = useState('');
   const [copied, setCopied] = useState(false);
+  const [copiedName, setCopiedName] = useState(false);
+  const [activeTab, setActiveTab] = useState(() =>
+    window.location.hash === '#guide' ? 'guide' : 'dashboard'
+  );
 
   const [logs, setLogs] = useState([]);
   const [sseConnected, setSseConnected] = useState(false);
@@ -67,6 +71,22 @@ export default function App() {
 
   const logContainerRef = useRef(null);
   const seenIdsRef = useRef(new Set());
+
+  useEffect(() => {
+    const syncTabFromHash = () => {
+      setActiveTab(window.location.hash === '#guide' ? 'guide' : 'dashboard');
+    };
+    window.addEventListener('hashchange', syncTabFromHash);
+    return () => window.removeEventListener('hashchange', syncTabFromHash);
+  }, []);
+
+  const switchTab = (tab) => {
+    setActiveTab(tab);
+    const nextHash = tab === 'guide' ? '#guide' : '#dashboard';
+    if (window.location.hash !== nextHash) {
+      window.history.replaceState(null, '', nextHash);
+    }
+  };
 
   useEffect(() => {
     let active = true;
@@ -168,28 +188,31 @@ export default function App() {
   useEffect(() => {
     if (!autoScroll || !logContainerRef.current) return;
     logContainerRef.current.scrollTop = logContainerRef.current.scrollHeight;
-  }, [filteredLogs, autoScroll]);
+  }, [filteredLogs, autoScroll, activeTab]);
 
-  const handleCopySKI = async () => {
-    const rawSki = status?.eebus?.ski || '';
-    if (!rawSki) return;
+  const copyToClipboard = async (value, onDone) => {
+    if (!value) return;
     let ok = false;
     if (navigator.clipboard && window.isSecureContext) {
       try {
-        await navigator.clipboard.writeText(rawSki);
+        await navigator.clipboard.writeText(value);
         ok = true;
       } catch {
         ok = false;
       }
     }
     if (!ok) {
-      ok = copyTextFallback(rawSki);
+      ok = copyTextFallback(value);
     }
     if (ok) {
-      setCopied(true);
-      setTimeout(() => setCopied(false), 1800);
+      onDone(true);
+      setTimeout(() => onDone(false), 1800);
     }
   };
+
+  const handleCopySKI = () => copyToClipboard(status?.eebus?.ski || '', setCopied);
+  const handleCopyDeviceName = () =>
+    copyToClipboard(status?.eebus?.device_name || 'CarVirtualCharger', setCopiedName);
 
   const handleClearLogs = () => {
     setLogs([]);
@@ -199,6 +222,13 @@ export default function App() {
   const telemetry = status?.telemetry || {};
   const modules = status?.modules || {};
   const service = status?.service || {};
+
+  const deviceName = eebus.device_name || 'CarVirtualCharger';
+  const mdnsName = eebus.mdns_service_name || deviceName;
+  const brandName = eebus.brand || 'VirtualEVSE';
+  const modelName = eebus.model || 'CarVirtualCharger';
+  const serialNumber = eebus.serial || 'CVC-000001';
+  const deviceType = eebus.device_type || 'ChargingStation';
 
   const phase1 = modules.phase1_eebus;
   const phase2 = modules.phase2_volvo;
@@ -248,276 +278,594 @@ export default function App() {
         </div>
       </header>
 
+      <nav className="nav-tabs" aria-label="Primary navigation">
+        <button
+          type="button"
+          id="tab-dashboard"
+          className={`nav-tab ${activeTab === 'dashboard' ? 'active' : ''}`}
+          aria-current={activeTab === 'dashboard' ? 'page' : undefined}
+          onClick={() => switchTab('dashboard')}
+        >
+          Dashboard
+        </button>
+        <button
+          type="button"
+          id="tab-guide"
+          className={`nav-tab ${activeTab === 'guide' ? 'active' : ''}`}
+          aria-current={activeTab === 'guide' ? 'page' : undefined}
+          onClick={() => switchTab('guide')}
+        >
+          How It Works &amp; Pairing Guide
+        </button>
+      </nav>
+
       {statusError && (
         <div className="banner-error" role="alert" id="api-error-banner">
           <span>API connection issue ({statusError}). Retrying every 2s...</span>
         </div>
       )}
 
-      <section className="panel pairing-card" aria-label="EEBUS Pairing">
-        <div className="pairing-top">
-          <div>
-            <div className="section-label">Phase 1 · EEBUS SHIP / SPINE Endpoint</div>
-            <div className="pairing-title-row">
-              <h2 className="pairing-title">Victron GX Pairing &amp; SKI</h2>
-              <span
-                id="victron-pairing-badge"
-                className={`status-badge ${pairingBadgeClass(eebus.pairing_state)}`}
-              >
+      {activeTab === 'dashboard' ? (
+        <>
+          <section className="panel pairing-card" aria-label="EEBUS Pairing">
+            <div className="pairing-top">
+              <div className="pairing-main">
+                <div className="section-label">Phase 1 · EEBUS SHIP / SPINE Endpoint</div>
+                <div className="pairing-title-row">
+                  <h2 className="pairing-title">Victron GX Pairing &amp; SKI</h2>
+                  <span
+                    id="victron-pairing-badge"
+                    className={`status-badge ${pairingBadgeClass(eebus.pairing_state)}`}
+                  >
+                    <span className="dot" />
+                    <span>{eebus.pairing_label || 'Waiting for Pairing'}</span>
+                  </span>
+                </div>
+
+                <div className="device-identity-callout" aria-label="Device name advertised to Victron GX">
+                  <div className="callout-label">Look for this device in Victron GX (Settings → EEBUS)</div>
+                  <div className="callout-row">
+                    <div className="callout-name-group">
+                      <span className="callout-device-name" id="eebus-device-name">
+                        {deviceName}
+                      </span>
+                      <span className="status-badge badge-info">
+                        <span className="dot" />
+                        <span>{deviceType}</span>
+                      </span>
+                    </div>
+                    <button
+                      type="button"
+                      id="copy-name-button"
+                      className={`btn btn-sm ${copiedName ? 'btn-copied' : ''}`}
+                      onClick={handleCopyDeviceName}
+                    >
+                      {copiedName ? 'Copied Name' : 'Copy Name'}
+                    </button>
+                  </div>
+                  <div className="callout-meta">
+                    Brand: <strong className="mono">{brandName}</strong> · Model:{' '}
+                    <strong className="mono">{modelName}</strong> · mDNS:{' '}
+                    <strong className="mono">_ship._tcp</strong>
+                  </div>
+                </div>
+
+                <div className="ski-row">
+                  <code className="ski-box" id="eebus-ski-value">
+                    {eebus.ski_formatted || eebus.ski || 'Initializing certificate...'}
+                  </code>
+                  <button
+                    type="button"
+                    id="copy-ski-button"
+                    className={`btn ${copied ? 'btn-copied' : ''}`}
+                    onClick={handleCopySKI}
+                    disabled={!eebus.ski}
+                  >
+                    {copied ? 'Copied SKI' : 'Copy SKI'}
+                  </button>
+                </div>
+              </div>
+
+              <div className="pairing-side">
+                <div className="meta-item">
+                  <span>SHIP ID:</span>
+                  <strong className="mono">{eebus.ship_id || '—'}</strong>
+                </div>
+                <button
+                  type="button"
+                  id="open-guide-button"
+                  className="btn btn-sm"
+                  onClick={() => switchTab('guide')}
+                >
+                  Pairing Guide →
+                </button>
+              </div>
+            </div>
+
+            <div className="pairing-meta-grid">
+              <div className="meta-item">
+                <span>SHIP Port:</span>
+                <strong className="mono">{eebus.port || 4712}</strong>
+              </div>
+              <div className="meta-item">
+                <span>Auto-Accept:</span>
+                <strong>{eebus.auto_accept ? 'Enabled' : 'Manual'}</strong>
+              </div>
+              <div className="meta-item">
+                <span>Use Cases:</span>
+                <strong className="mono">{(eebus.use_cases || []).join(' · ') || '—'}</strong>
+              </div>
+              <div className="meta-item">
+                <span>Operating Mode:</span>
+                <strong>{telemetry.operating_label || 'Standby'}</strong>
+              </div>
+            </div>
+
+            {Array.isArray(eebus.connected_peers) && eebus.connected_peers.length > 0 && (
+              <div className="peer-list" aria-label="Paired Peers">
+                {eebus.connected_peers.map((peer) => (
+                  <div className="peer-pill" key={peer.ski}>
+                    <span>{peer.connected ? 'Connected:' : 'Trusted:'}</span>
+                    <span className="mono">{peer.ship_id || peer.ski.slice(0, 12)}</span>
+                  </div>
+                ))}
+              </div>
+            )}
+          </section>
+
+          <section className="telemetry-grid" aria-label="Live Telemetry">
+            <article className="panel metric-card">
+              <div className="metric-header">
+                <span className="metric-title">Current Power</span>
+                <span
+                  className={`status-badge ${
+                    telemetry.home_charging_active ? 'badge-ok' : 'badge-muted'
+                  }`}
+                >
+                  <span className="dot" />
+                  <span>{telemetry.home_charging_active ? 'Active' : 'Standby'}</span>
+                </span>
+              </div>
+              <div className="metric-value" id="metric-power-w">
+                {powerW}
+                <span className="metric-unit">W</span>
+              </div>
+              <div className="metric-sub">
+                <span>{telemetry.operating_label || 'Standby'}</span>
+                {telemetry.phase_powers_w && (
+                  <div className="phase-breakdown">
+                    <span>L1 {Math.round(telemetry.phase_powers_w.a || 0)}W</span>
+                    <span>L2 {Math.round(telemetry.phase_powers_w.b || 0)}W</span>
+                    <span>L3 {Math.round(telemetry.phase_powers_w.c || 0)}W</span>
+                  </div>
+                )}
+              </div>
+            </article>
+
+            <article className="panel metric-card">
+              <div className="metric-header">
+                <span className="metric-title">Energy Counter</span>
+                <span className="status-badge badge-info">
+                  <span className="dot" />
+                  <span>kWh</span>
+                </span>
+              </div>
+              <div className="metric-value" id="metric-energy-kwh">
+                {totalEnergyKWh}
+                <span className="metric-unit">kWh</span>
+              </div>
+              <div className="metric-sub">
+                <span>Session: {sessionEnergyKWh} kWh</span>
+                <span>Shelly poll: {formatTime(telemetry.last_shelly_poll_at)}</span>
+                {telemetry.last_shelly_error && (
+                  <span className="poll-error">{telemetry.last_shelly_error}</span>
+                )}
+              </div>
+            </article>
+
+            <article className="panel metric-card">
+              <div className="metric-header">
+                <span className="metric-title">Car Connection</span>
+                <span
+                  className={`status-badge ${
+                    telemetry.home_charging_active
+                      ? 'badge-ok'
+                      : telemetry.car_connected
+                        ? 'badge-info'
+                        : 'badge-muted'
+                  }`}
+                >
+                  <span className="dot" />
+                  <span>{telemetry.car_connected ? 'Plugged' : 'Unplugged'}</span>
+                </span>
+              </div>
+              <div className="metric-value value-sm" id="metric-car-status">
+                {carStatusLabel}
+              </div>
+              <div className="metric-sub">
+                <span>
+                  Volvo state: {telemetry.charger_connection_status || 'N/A'} /{' '}
+                  {telemetry.charging_status || 'N/A'}
+                </span>
+                <span>Volvo poll: {formatTime(telemetry.last_volvo_poll_at)}</span>
+                {telemetry.last_volvo_error && (
+                  <span className="poll-error">{telemetry.last_volvo_error}</span>
+                )}
+              </div>
+            </article>
+
+            <article className="panel metric-card">
+              <div className="metric-header">
+                <span className="metric-title">Volvo Battery SoC</span>
+                <span className={`status-badge ${hasSoc ? 'badge-ok' : 'badge-muted'}`}>
+                  <span className="dot" />
+                  <span>{hasSoc ? 'Live' : 'No Data'}</span>
+                </span>
+              </div>
+              <div className="metric-value" id="metric-soc-percent">
+                {hasSoc ? `${socValue.toFixed(0)}` : '—'}
+                {hasSoc && <span className="metric-unit">%</span>}
+              </div>
+              <div className="metric-sub">
+                <div className="soc-bar-track" aria-hidden="true">
+                  <div
+                    className={`soc-bar-fill ${hasSoc && socValue < 20 ? 'soc-low' : ''}`}
+                    style={{ width: `${hasSoc ? socValue : 0}%` }}
+                  />
+                </div>
+                <span>
+                  {typeof telemetry.electric_range_km === 'number'
+                    ? `Est. range: ${telemetry.electric_range_km} km`
+                    : phase2?.enabled
+                      ? 'Awaiting Volvo state'
+                      : 'Volvo module disabled'}
+                </span>
+              </div>
+            </article>
+          </section>
+
+          <section className="panel log-panel" aria-label="Live Log Console">
+            <div className="log-toolbar">
+              <div className="log-toolbar-left">
+                <span className="log-toolbar-title">Live Log Console</span>
+                <span className={`status-badge ${sseConnected ? 'badge-ok' : 'badge-warn'}`}>
+                  <span className="dot" />
+                  <span>{sseConnected ? 'SSE Live' : 'Reconnecting'}</span>
+                </span>
+              </div>
+
+              <div className="log-controls">
+                <select
+                  id="log-level-filter"
+                  className="select-input"
+                  aria-label="Filter logs by level"
+                  value={levelFilter}
+                  onChange={(e) => setLevelFilter(e.target.value)}
+                >
+                  <option value="ALL">All Levels</option>
+                  <option value="DEBUG">DEBUG</option>
+                  <option value="INFO">INFO</option>
+                  <option value="WARN">WARN</option>
+                  <option value="ERROR">ERROR</option>
+                </select>
+
+                <select
+                  id="log-module-filter"
+                  className="select-input"
+                  aria-label="Filter logs by module"
+                  value={moduleFilter}
+                  onChange={(e) => setModuleFilter(e.target.value)}
+                >
+                  <option value="ALL">All Modules</option>
+                  <option value="core">core</option>
+                  <option value="eebus">eebus</option>
+                  <option value="volvo">volvo</option>
+                  <option value="shelly">shelly</option>
+                  <option value="web">web</option>
+                </select>
+
+                <input
+                  id="log-search-input"
+                  type="search"
+                  className="text-input"
+                  placeholder="Search logs..."
+                  aria-label="Search log messages"
+                  value={searchQuery}
+                  onChange={(e) => setSearchQuery(e.target.value)}
+                />
+
+                <button
+                  type="button"
+                  id="log-autoscroll-toggle"
+                  className="btn btn-sm"
+                  onClick={() => setAutoScroll((prev) => !prev)}
+                >
+                  {autoScroll ? 'Pause Scroll' : 'Resume Scroll'}
+                </button>
+
+                <button
+                  type="button"
+                  id="log-clear-button"
+                  className="btn btn-sm"
+                  onClick={handleClearLogs}
+                >
+                  Clear View
+                </button>
+              </div>
+            </div>
+
+            <div className="log-stream" ref={logContainerRef} id="log-terminal-body">
+              {filteredLogs.length === 0 ? (
+                <div className="log-empty">No matching log lines yet.</div>
+              ) : (
+                filteredLogs.map((entry) => (
+                  <div className="log-line" key={entry.id}>
+                    <span className="log-ts">{formatTime(entry.timestamp)}</span>
+                    <span className={`log-lvl lvl-${entry.level}`}>{entry.level}</span>
+                    <span className="log-mod">[{entry.module}]</span>
+                    <span className="log-msg">{entry.message}</span>
+                  </div>
+                ))
+              )}
+            </div>
+          </section>
+        </>
+      ) : (
+        <main id="guide-page" className="guide-stack" aria-label="How It Works and Pairing Guide">
+          <section className="panel guide-card">
+            <div className="section-label">Victron GX Device Identity</div>
+            <div className="guide-card-header">
+              <h2>What You Will See on Victron GX</h2>
+              <span className="status-badge badge-info">
                 <span className="dot" />
-                <span>{eebus.pairing_label || 'Waiting for Pairing'}</span>
+                <span>Live from /api/status</span>
               </span>
             </div>
+            <p className="guide-lead">
+              When Victron GX scans the local network over mDNS (<code>_ship._tcp</code>), match these
+              exact identity fields before approving the pairing request.
+            </p>
 
-            <div className="ski-row">
-              <code className="ski-box" id="eebus-ski-value">
-                {eebus.ski_formatted || eebus.ski || 'Initializing certificate...'}
-              </code>
-              <button
-                type="button"
-                id="copy-ski-button"
-                className={`btn ${copied ? 'btn-copied' : ''}`}
-                onClick={handleCopySKI}
-                disabled={!eebus.ski}
-              >
-                {copied ? 'Copied SKI' : 'Copy SKI'}
-              </button>
+            <div className="guide-identity-grid">
+              <div className="identity-tile">
+                <span className="identity-tile-label">Device Name (mDNS)</span>
+                <div className="identity-tile-value-row">
+                  <strong className="mono">{deviceName}</strong>
+                  <button
+                    type="button"
+                    className={`btn btn-sm ${copiedName ? 'btn-copied' : ''}`}
+                    onClick={handleCopyDeviceName}
+                  >
+                    {copiedName ? 'Copied' : 'Copy'}
+                  </button>
+                </div>
+              </div>
+              <div className="identity-tile">
+                <span className="identity-tile-label">Brand &amp; Model</span>
+                <strong className="mono">
+                  {brandName} / {modelName}
+                </strong>
+              </div>
+              <div className="identity-tile">
+                <span className="identity-tile-label">Device Type</span>
+                <strong className="mono">{deviceType}</strong>
+              </div>
+              <div className="identity-tile">
+                <span className="identity-tile-label">mDNS Service / Serial</span>
+                <strong className="mono">
+                  {mdnsName} · {serialNumber}
+                </strong>
+              </div>
+              <div className="identity-tile identity-tile-wide">
+                <span className="identity-tile-label">SHIP ID</span>
+                <strong className="mono">{eebus.ship_id || '—'}</strong>
+              </div>
+              <div className="identity-tile identity-tile-wide">
+                <span className="identity-tile-label">Subject Key Identifier (SKI)</span>
+                <div className="identity-tile-value-row">
+                  <code className="ski-box ski-box-fill">
+                    {eebus.ski_formatted || eebus.ski || 'Initializing certificate...'}
+                  </code>
+                  <button
+                    type="button"
+                    className={`btn btn-sm ${copied ? 'btn-copied' : ''}`}
+                    onClick={handleCopySKI}
+                    disabled={!eebus.ski}
+                  >
+                    {copied ? 'Copied SKI' : 'Copy SKI'}
+                  </button>
+                </div>
+              </div>
             </div>
-          </div>
 
-          <div className="meta-item">
-            <span>SHIP ID:</span>
-            <strong className="mono">{eebus.ship_id || '—'}</strong>
-          </div>
-        </div>
-
-        <div className="pairing-meta-grid">
-          <div className="meta-item">
-            <span>SHIP Port:</span>
-            <strong className="mono">{eebus.port || 4712}</strong>
-          </div>
-          <div className="meta-item">
-            <span>Auto-Accept:</span>
-            <strong>{eebus.auto_accept ? 'Enabled' : 'Manual'}</strong>
-          </div>
-          <div className="meta-item">
-            <span>Use Cases:</span>
-            <strong className="mono">{(eebus.use_cases || []).join(' · ') || '—'}</strong>
-          </div>
-          <div className="meta-item">
-            <span>Operating Mode:</span>
-            <strong>{telemetry.operating_label || 'Standby'}</strong>
-          </div>
-        </div>
-
-        {Array.isArray(eebus.connected_peers) && eebus.connected_peers.length > 0 && (
-          <div className="peer-list" aria-label="Paired Peers">
-            {eebus.connected_peers.map((peer) => (
-              <div className="peer-pill" key={peer.ski}>
-                <span>{peer.connected ? 'Connected:' : 'Trusted:'}</span>
-                <span className="mono">{peer.ship_id || peer.ski.slice(0, 12)}</span>
-              </div>
-            ))}
-          </div>
-        )}
-      </section>
-
-      <section className="telemetry-grid" aria-label="Live Telemetry">
-        <article className="panel metric-card">
-          <div className="metric-header">
-            <span className="metric-title">Current Power</span>
-            <span
-              className={`status-badge ${
-                telemetry.home_charging_active ? 'badge-ok' : 'badge-muted'
-              }`}
-            >
-              <span className="dot" />
-              <span>{telemetry.home_charging_active ? 'Active' : 'Standby'}</span>
-            </span>
-          </div>
-          <div className="metric-value" id="metric-power-w">
-            {powerW}
-            <span className="metric-unit">W</span>
-          </div>
-          <div className="metric-sub">
-            <span>{telemetry.operating_label || 'Standby'}</span>
-            {telemetry.phase_powers_w && (
-              <div className="phase-breakdown">
-                <span>L1 {Math.round(telemetry.phase_powers_w.a || 0)}W</span>
-                <span>L2 {Math.round(telemetry.phase_powers_w.b || 0)}W</span>
-                <span>L3 {Math.round(telemetry.phase_powers_w.c || 0)}W</span>
-              </div>
-            )}
-          </div>
-        </article>
-
-        <article className="panel metric-card">
-          <div className="metric-header">
-            <span className="metric-title">Energy Counter</span>
-            <span className="status-badge badge-info">
-              <span className="dot" />
-              <span>kWh</span>
-            </span>
-          </div>
-          <div className="metric-value" id="metric-energy-kwh">
-            {totalEnergyKWh}
-            <span className="metric-unit">kWh</span>
-          </div>
-          <div className="metric-sub">
-            <span>Session: {sessionEnergyKWh} kWh</span>
-            <span>Shelly poll: {formatTime(telemetry.last_shelly_poll_at)}</span>
-            {telemetry.last_shelly_error && (
-              <span className="poll-error">{telemetry.last_shelly_error}</span>
-            )}
-          </div>
-        </article>
-
-        <article className="panel metric-card">
-          <div className="metric-header">
-            <span className="metric-title">Car Connection</span>
-            <span
-              className={`status-badge ${
-                telemetry.home_charging_active
-                  ? 'badge-ok'
-                  : telemetry.car_connected
-                    ? 'badge-info'
-                    : 'badge-muted'
-              }`}
-            >
-              <span className="dot" />
-              <span>{telemetry.car_connected ? 'Plugged' : 'Unplugged'}</span>
-            </span>
-          </div>
-          <div className="metric-value value-sm" id="metric-car-status">
-            {carStatusLabel}
-          </div>
-          <div className="metric-sub">
-            <span>
-              Volvo state: {telemetry.charger_connection_status || 'N/A'} /{' '}
-              {telemetry.charging_status || 'N/A'}
-            </span>
-            <span>Volvo poll: {formatTime(telemetry.last_volvo_poll_at)}</span>
-            {telemetry.last_volvo_error && (
-              <span className="poll-error">{telemetry.last_volvo_error}</span>
-            )}
-          </div>
-        </article>
-
-        <article className="panel metric-card">
-          <div className="metric-header">
-            <span className="metric-title">Volvo Battery SoC</span>
-            <span className={`status-badge ${hasSoc ? 'badge-ok' : 'badge-muted'}`}>
-              <span className="dot" />
-              <span>{hasSoc ? 'Live' : 'No Data'}</span>
-            </span>
-          </div>
-          <div className="metric-value" id="metric-soc-percent">
-            {hasSoc ? `${socValue.toFixed(0)}` : '—'}
-            {hasSoc && <span className="metric-unit">%</span>}
-          </div>
-          <div className="metric-sub">
-            <div className="soc-bar-track" aria-hidden="true">
-              <div
-                className={`soc-bar-fill ${hasSoc && socValue < 20 ? 'soc-low' : ''}`}
-                style={{ width: `${hasSoc ? socValue : 0}%` }}
-              />
+            <div className="guide-note">
+              <strong>Customizing the name:</strong> Set <code>EEBUS_DEVICE_NAME</code> in your{' '}
+              <code>.env</code>, <code>docker-compose.yml</code>, or Home Assistant add-on options
+              (1–63 bytes). Renaming does <strong>not</strong> change your persisted SKI stored in{' '}
+              <code>/data/eebus-cert.pem</code>.
             </div>
-            <span>
-              {typeof telemetry.electric_range_km === 'number'
-                ? `Est. range: ${telemetry.electric_range_km} km`
-                : phase2?.enabled
-                  ? 'Awaiting Volvo state'
-                  : 'Volvo module disabled'}
-            </span>
-          </div>
-        </article>
-      </section>
+          </section>
 
-      <section className="panel log-panel" aria-label="Live Log Console">
-        <div className="log-toolbar">
-          <div className="log-toolbar-left">
-            <span className="log-toolbar-title">Live Log Console</span>
-            <span className={`status-badge ${sseConnected ? 'badge-ok' : 'badge-warn'}`}>
-              <span className="dot" />
-              <span>{sseConnected ? 'SSE Live' : 'Reconnecting'}</span>
-            </span>
-          </div>
+          <section className="panel guide-card">
+            <div className="section-label">Step-by-Step Setup</div>
+            <h2>4-Step Victron GX Pairing Walkthrough (Venus OS v3.80+)</h2>
+            <ol className="guide-steps">
+              <li className="guide-step">
+                <span className="step-num">1</span>
+                <div>
+                  <strong>Connect to the same LAN with host networking</strong>
+                  <p>
+                    Run the container with <code>network_mode: host</code> (or Home Assistant OS{' '}
+                    <code>host_network: true</code>) so mDNS discovery (<code>UDP 5353</code>) and
+                    the SHIP TLS WebSocket server (<code>TCP {eebus.port || 4712}</code>) are
+                    reachable directly from the Victron GX device.
+                  </p>
+                </div>
+              </li>
+              <li className="guide-step">
+                <span className="step-num">2</span>
+                <div>
+                  <strong>Open EEBUS settings on Victron GX</strong>
+                  <p>
+                    On the GX touch screen or Remote Console, navigate to{' '}
+                    <code>Settings → EEBUS</code> to inspect discovered charging stations on the
+                    local subnet.
+                  </p>
+                </div>
+              </li>
+              <li className="guide-step">
+                <span className="step-num">3</span>
+                <div>
+                  <strong>Locate {deviceName} and verify the SKI</strong>
+                  <p>
+                    Look for <strong className="mono">{deviceName}</strong> ({brandName} {modelName}{' '}
+                    · {deviceType}). Confirm the first and last hex groups match the SKI shown on
+                    this page.
+                  </p>
+                </div>
+              </li>
+              <li className="guide-step">
+                <span className="step-num">4</span>
+                <div>
+                  <strong>Click Allow / Pair</strong>
+                  <p>
+                    With <code>EEBUS_AUTO_ACCEPT={eebus.auto_accept ? 'true' : 'false'}</code>, the
+                    bridge automatically approves incoming SHIP trust requests in one click and
+                    updates the Dashboard badge to <strong>Paired / Connected</strong>.
+                  </p>
+                </div>
+              </li>
+            </ol>
+          </section>
 
-          <div className="log-controls">
-            <select
-              id="log-level-filter"
-              className="select-input"
-              aria-label="Filter logs by level"
-              value={levelFilter}
-              onChange={(e) => setLevelFilter(e.target.value)}
-            >
-              <option value="ALL">All Levels</option>
-              <option value="DEBUG">DEBUG</option>
-              <option value="INFO">INFO</option>
-              <option value="WARN">WARN</option>
-              <option value="ERROR">ERROR</option>
-            </select>
-
-            <select
-              id="log-module-filter"
-              className="select-input"
-              aria-label="Filter logs by module"
-              value={moduleFilter}
-              onChange={(e) => setModuleFilter(e.target.value)}
-            >
-              <option value="ALL">All Modules</option>
-              <option value="core">core</option>
-              <option value="eebus">eebus</option>
-              <option value="volvo">volvo</option>
-              <option value="shelly">shelly</option>
-              <option value="web">web</option>
-            </select>
-
-            <input
-              id="log-search-input"
-              type="search"
-              className="text-input"
-              placeholder="Search logs..."
-              aria-label="Search log messages"
-              value={searchQuery}
-              onChange={(e) => setSearchQuery(e.target.value)}
-            />
-
-            <button
-              type="button"
-              id="log-autoscroll-toggle"
-              className="btn btn-sm"
-              onClick={() => setAutoScroll((prev) => !prev)}
-            >
-              {autoScroll ? 'Pause Scroll' : 'Resume Scroll'}
-            </button>
-
-            <button
-              type="button"
-              id="log-clear-button"
-              className="btn btn-sm"
-              onClick={handleClearLogs}
-            >
-              Clear View
-            </button>
-          </div>
-        </div>
-
-        <div className="log-stream" ref={logContainerRef} id="log-terminal-body">
-          {filteredLogs.length === 0 ? (
-            <div className="log-empty">No matching log lines yet.</div>
-          ) : (
-            filteredLogs.map((entry) => (
-              <div className="log-line" key={entry.id}>
-                <span className="log-ts">{formatTime(entry.timestamp)}</span>
-                <span className={`log-lvl lvl-${entry.level}`}>{entry.level}</span>
-                <span className="log-mod">[{entry.module}]</span>
-                <span className="log-msg">{entry.message}</span>
+          <section className="panel guide-card">
+            <div className="section-label">Architecture Overview</div>
+            <h2>How CarVirtualCharger Works (3-Phase Pipeline)</h2>
+            <div className="flow-diagram" role="img" aria-label="Telemetry pipeline from Volvo and Shelly through fusion filter and EEBUS bridge to Victron GX">
+              <div className="flow-stack">
+                <div className="flow-node">
+                  <div className="flow-node-title">Phase 2 · Volvo API v2</div>
+                  <div className="flow-node-sub">60s poll · Plugged, Status, SoC %</div>
+                </div>
+                <div className="flow-node">
+                  <div className="flow-node-title">Phase 3 · Shelly Pro 3EM</div>
+                  <div className="flow-node-sub">10s RPC · Live W, A, V, Wh</div>
+                </div>
               </div>
-            ))
-          )}
-        </div>
-      </section>
+              <div className="flow-arrow" aria-hidden="true">→</div>
+              <div className="flow-node flow-node-accent">
+                <div className="flow-node-title">Fusion &amp; &gt;50 W Filter</div>
+                <div className="flow-node-sub">Home charging detection</div>
+              </div>
+              <div className="flow-arrow" aria-hidden="true">→</div>
+              <div className="flow-node">
+                <div className="flow-node-title">Phase 1 · EEBUS SHIP/SPINE</div>
+                <div className="flow-node-sub">TLS WebSocket :{eebus.port || 4712}</div>
+              </div>
+              <div className="flow-arrow" aria-hidden="true">→</div>
+              <div className="flow-node">
+                <div className="flow-node-title">Victron GX / VRM</div>
+                <div className="flow-node-sub">EVSE + EV live readout</div>
+              </div>
+            </div>
+
+            <div className="guide-grid">
+              <article className="guide-subcard">
+                <div className="guide-subcard-title">Phase 1 · EEBUS Core (Always Active)</div>
+                <p>
+                  Generates and persists an ECDSA P-256 certificate in <code>/data</code> so your
+                  SKI never changes across restarts. Announces an <code>EVSE</code> entity (
+                  <code>[1]</code>: <code>EVSECC</code>, <code>MPC</code>) and an <code>EV</code>{' '}
+                  entity (<code>[1,1]</code>: <code>EVCC</code>, <code>EVCEM</code>,{' '}
+                  <code>EVSOC</code>). When Volvo and Shelly are disabled, it cleanly reports{' '}
+                  <strong>Standby / 0 W</strong> so pairing can be verified immediately.
+                </p>
+              </article>
+              <article className="guide-subcard">
+                <div className="guide-subcard-title">Phase 2 · Volvo Energy API v2 (Optional)</div>
+                <p>
+                  Polls <code>/energy/v2/vehicles/&#123;VIN&#125;/state</code> every 60 seconds for{' '}
+                  <code>chargerConnectionStatus</code>, <code>chargingStatus</code>,{' '}
+                  <code>chargingType</code>, battery SoC %, and range. Rotated OAuth2 refresh tokens
+                  are saved atomically to <code>/data/volvo_token.json</code>.
+                </p>
+              </article>
+              <article className="guide-subcard">
+                <div className="guide-subcard-title">Phase 3 · Shelly Pro 3EM RPC (Optional)</div>
+                <p>
+                  Polls <code>http://&lt;SHELLY_IP&gt;/rpc/Shelly.GetStatus</code> every 10 seconds
+                  for real-time power (W), currents (A), voltages (V), and cumulative Wh. Supports
+                  both 3-phase (<code>em:0</code> / <code>emdata:0</code>) and single-phase profiles
+                  (<code>em1:0</code> / <code>em1data:0</code>).
+                </p>
+              </article>
+            </div>
+          </section>
+
+          <section className="guide-two-col">
+            <article className="panel guide-card">
+              <div className="section-label">Accuracy Safeguard</div>
+              <h2>Why Public Chargers Are Ignored (&gt; 50 W Rule)</h2>
+              <p>
+                Volvo&apos;s cloud API reports charging status anywhere your car is plugged in — not
+                just at home. When both Phase 2 (Volvo) and Phase 3 (Shelly) are enabled, the bridge
+                only marks active <strong>home charging</strong> when the local Shelly meter
+                measures more than <code>50 W</code> (configurable via{' '}
+                <code>SHELLY_ACTIVE_THRESHOLD_W</code>).
+              </p>
+              <div className="rule-example">
+                <strong>Example:</strong> You plug into a public DC fast charger on the highway.
+                Volvo reports <code>CHARGING (DC)</code> while your home Shelly reads{' '}
+                <code>4 W</code> (≤ 50 W). CarVirtualCharger reports{' '}
+                <strong>Standby / 0 W</strong> to Victron GX so your home ESS and VRM consumption
+                graphs stay accurate.
+              </div>
+            </article>
+
+            <article className="panel guide-card">
+              <div className="section-label">Storage &amp; Networking</div>
+              <h2>Persistence (<code>/data</code>) &amp; Deployment Notes</h2>
+              <table className="data-table">
+                <thead>
+                  <tr>
+                    <th>File</th>
+                    <th>Purpose</th>
+                  </tr>
+                </thead>
+                <tbody>
+                  <tr>
+                    <td className="mono">eebus-cert.pem</td>
+                    <td>Persistent ECDSA P-256 certificate (keeps SKI fixed)</td>
+                  </tr>
+                  <tr>
+                    <td className="mono">eebus-key.pem</td>
+                    <td>Private key (0600 permissions)</td>
+                  </tr>
+                  <tr>
+                    <td className="mono">eebus-trusted-peers.json</td>
+                    <td>Saved paired Victron GX peers</td>
+                  </tr>
+                  <tr>
+                    <td className="mono">volvo_token.json</td>
+                    <td>Latest rotated Volvo OAuth2 tokens</td>
+                  </tr>
+                  <tr>
+                    <td className="mono">options.json</td>
+                    <td>Home Assistant OS add-on options fallback</td>
+                  </tr>
+                </tbody>
+              </table>
+              <p className="guide-footnote">
+                <strong>Networking note:</strong> Linux Docker (<code>network_mode: host</code>) and
+                Home Assistant OS (<code>host_network: true</code>) support mDNS multicast for
+                automatic Victron GX discovery. Under Windows <code>wslc</code>, use{' '}
+                <code>-p 0.0.0.0:8099:8099</code> to inspect the web UI; full mDNS pairing requires
+                a host-networked Linux container or HAOS add-on.
+              </p>
+            </article>
+          </section>
+        </main>
+      )}
     </div>
   );
 }
