@@ -1,6 +1,10 @@
 # PowerFlowCharger
 
+![PowerFlowCharger logo](logo.png)
+
 A modular Go + React service by **NotBurros** (**PowerFlow** brand, model **DataEVChargerV1**) that runs in Docker (and as a Home Assistant OS Add-on) to act as a **virtual EEBUS EVSE (Electric Vehicle Supply Equipment)** bridge for a **Victron GX device (Venus OS v3.80+)**.
+
+**Tested with:** **Victron GX (Venus OS v3.80+)** and **Volvo** (Energy API v2). **Coming soon:** **Tesla** (Fleet API — experimental preview included).
 
 It announces an EEBUS Charging Station (`EVSE` + `EV` entities) over mDNS (`_ship._tcp`), optionally enriches it with **Car API** telemetry (currently **Volvo Energy API v2**), provides a manual **Charge** button to mark home charging sessions, and serves a lightweight embedded React dashboard with live Server-Sent Events (SSE) logs and an in-app pairing guide.
 
