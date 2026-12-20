@@ -1,0 +1,238 @@
+# CarVirtualCharger
+
+A modular Go + React service that runs in Docker (and is ready to be wrapped as a Home Assistant OS Add-on) to act as a **virtual EEBUS EVSE (Electric Vehicle Supply Equipment)** bridge for a **Victron GX device (Venus OS v3.80+)**.
+
+It announces an EEBUS Charging Station (`EVSE` + `EV` entities) over mDNS (`_ship._tcp`), optionally enriches it with **Volvo Energy API v2** vehicle state and **Shelly Pro 3EM** local power measurements, and serves a lightweight embedded React dashboard with live Server-Sent Events (SSE) logs and an in-app pairing guide.
+
+> **For AI coding agents and contributors:** Read [AGENTS.md](AGENTS.md) before making changes to this repository.
+
+---
+
+## Architecture
+
+```text
+  Phase 2 (Optional, 60s poll)       Phase 3 (Optional, 10s RPC)
+  Volvo Energy API v2                Shelly Pro 3EM (local LAN)
+  (plugged, charging, SoC %, range)  (live W, A, V, total Wh)
+                 \                        /
+                  v                      v
+        +-------------------------------------------+
+        |   Telemetry Fusion & > 50 W Home Filter   |
+        |   (ignores public DC/AC chargers away     |
+        |    from home when Shelly <= 50 W)         |
+        +-------------------------------------------+
+                              |
+                              v
+        +-------------------------------------------+
+        |   Phase 1 (Always Active): EEBUS Bridge   |
+        |   mDNS _ship._tcp (UDP 5353)              |
+        |   SHIP TLS WebSocket (:4712)              |
+        |   EVSE [1]: EVSECC, MPC                   |
+        |   EV [1,1]: EVCC, EVCEM, EVSOC            |
+        +-------------------------------------------+
+                    |                   |
+                    v                   v
+         Victron GX / VRM      Embedded Web UI & API
+        (Venus OS v3.80+)      (http://0.0.0.0:8099)
+```
+
+---
+
+## Phased Modules & Operating Modes
+
+Each optional module can be toggled independently via environment variables (or `/data/options.json` under HAOS) and gracefully degrades to `disabled` or `unconfigured` if omitted.
+
+| Mode (`telemetry.mode`) | Modules Active | Behavior Reported to Victron GX |
+| --- | --- | --- |
+| `phase1_test` | Phase 1 only (`ENABLE_VOLVO=false`, `ENABLE_SHELLY=false`) | Reports `Standby / 0 W` cleanly so mDNS discovery and pairing can be verified immediately. |
+| `shelly_only` | Phase 1 + Phase 3 | Active home charging when Shelly power `> SHELLY_ACTIVE_THRESHOLD_W` (`50.0 W`); otherwise `Standby`. |
+| `volvo_only` | Phase 1 + Phase 2 | Mirrors Volvo `chargerConnectionStatus`, `chargingStatus`, and SoC % (no local Watt/Wh meter). |
+| `volvo_and_shelly` | Phase 1 + Phase 2 + Phase 3 | Active home charging **only** when Shelly power `> 50.0 W`. If Volvo reports `CHARGING` (or `DC`) while Shelly reads `<= 50.0 W`, the bridge flags `public_charger_ignored: true` and reports `Standby / 0 W` to Victron GX. |
+
+---
+
+## Quick Start
+
+### 1. Linux Docker / Docker Compose (Recommended for Victron GX)
+
+`network_mode: host` is required so mDNS `_ship._tcp` multicast discovery (UDP `5353`) works between the container and your Victron GX device on the same LAN.
+
+```bash
+cp .env.example .env
+# Edit .env as needed (defaults run Phase 1 test mode cleanly)
+docker compose up -d --build
+```
+
+Then open `http://<HOST_IP>:8099` from any browser on your LAN.
+
+To view logs or restart:
+
+```bash
+docker compose logs -f
+docker compose restart
+```
+
+### 2. Home Assistant OS Add-on Readiness
+
+The repository includes [config.yaml](config.yaml) with:
+
+- `host_network: true` (mDNS discovery)
+- `ingress: true` and `ingress_port: 8099` (built React UI uses `base: './'` and relative `./api/...` calls)
+- Automatic `/data` persistence (including `/data/options.json`, which `LoadConfig()` reads automatically as fallback when environment variables are unset)
+
+### 3. Windows 11 `wslc` (WSL Containers) Note
+
+`wslc` does not support `--network host` or `compose`, and `-p 8099:8099` binds only loopback unless `0.0.0.0` is specified. To preview the Web UI under `wslc`:
+
+```bash
+docker build -t car-virtual-charger:latest .
+docker run --rm --name car-virtual-charger -p 0.0.0.0:8099:8099 -v ./data:/data car-virtual-charger:latest
+```
+
+Then open `http://127.0.0.1:8099` in Chrome (using `127.0.0.1` instead of `localhost` avoids Chrome trying IPv6 `::1` first).
+
+> Automatic mDNS pairing with a physical Victron GX requires a host-networked Linux Docker host or Home Assistant OS add-on.
+
+---
+
+## Pairing with Victron GX (Venus OS v3.80+)
+
+1. Ensure the container runs on the **same LAN** as the Victron GX with host networking (`UDP 5353` mDNS and `TCP 4712` SHIP reachable).
+2. On the Victron GX screen or Remote Console, open **Settings → EEBUS**.
+3. Look for the advertised device:
+   - **Device Name:** `CarVirtualCharger` (default, customizable via `EEBUS_DEVICE_NAME`)
+   - **Type:** `ChargingStation`
+   - **Brand / Model:** `VirtualEVSE` / `CarVirtualCharger`
+   - Match the **SKI** shown on the Web UI Pairing Card (or **How It Works & Pairing Guide** tab).
+4. Click **Allow / Pair**. With `EEBUS_AUTO_ACCEPT=true` (default), pairing completes automatically and the Web UI badge switches to **Paired / Connected**.
+
+> **Renaming without re-pairing:** Changing `EEBUS_DEVICE_NAME` (1–63 bytes) changes the mDNS service name and SPINE `DeviceName`, but does **not** change your persisted ECDSA P-256 certificate or SKI in `/data/eebus-cert.pem`.
+
+---
+
+## Configuration Reference
+
+Configuration precedence is: **Environment Variable** > **`/data/options.json` (lowercase or uppercase key)** > **Default**.  
+Note: `DATA_DIR` is read from the environment only (defaults to `/data`).
+
+### Core & Phase 1 (EEBUS Virtual EVSE)
+
+| Variable | Default | Notes / Validation |
+| --- | --- | --- |
+| `DATA_DIR` | `/data` | Directory for cert, key, trusted peers, Volvo token, and `options.json`. |
+| `LOG_LEVEL` | `INFO` | `TRACE`, `DEBUG`, `INFO`, `WARN` (or `WARNING`), `ERROR`. |
+| `WEB_PORT` | `8099` | `1..65535`; must differ from `EEBUS_PORT`. |
+| `EEBUS_PORT` | `4712` | `1..65535`; must differ from `WEB_PORT`. |
+| `EEBUS_DEVICE_NAME` | `CarVirtualCharger` | Friendly name shown in Victron GX (`1..63` bytes). |
+| `EEBUS_VENDOR_CODE` | `CarVirtualCharger` | SPINE vendor code. |
+| `EEBUS_BRAND` | `VirtualEVSE` | mDNS `brand=` TXT record and SPINE `BrandName`. |
+| `EEBUS_MODEL` | Value of `EEBUS_DEVICE_NAME` | mDNS `model=` TXT record and SPINE `DeviceCode`. |
+| `EEBUS_SERIAL` | `CVC-000001` | Serial number used in SHIP ID, mDNS TXT, and SPINE metadata. |
+| `EEBUS_COUNTRY` | `NL` | Certificate country code (2-letter ISO code). |
+| `EEBUS_INTERFACES` | *(empty — all)* | Optional comma-separated interface list, e.g. `eth0,enp3s0`. |
+| `EEBUS_AUTO_ACCEPT` | `true` | Auto-trust incoming SHIP pairing requests (`AllowWaitingForTrust` returns `true`). |
+| `EEBUS_MDNS_PROVIDER` | `zeroconf` | `zeroconf` (recommended in Docker), `avahi`, or `all`. |
+| `EEBUS_MIN_POWER_W` | `4140` (3-phase) / `1380` (1-phase) | Advertised EV minimum AC charging power in Watts. |
+| `EEBUS_MAX_POWER_W` | `11000` (3-phase) / `3680` (1-phase) | Advertised EV maximum AC charging power in Watts. |
+
+### Phase 2 (Optional Volvo Energy API v2)
+
+| Variable | Default | Notes / Validation |
+| --- | --- | --- |
+| `ENABLE_VOLVO` | `false` | Enables Volvo poller when `true` and credentials are complete. |
+| `VOLVO_VIN` | *(empty)* | Vehicle VIN (automatically uppercased). |
+| `VOLVO_API_KEY` | *(empty)* | Sent in the `vcc-api-key` HTTP header. |
+| `VOLVO_CLIENT_ID` | *(empty)* | OAuth2 client ID (HTTP Basic Auth to token endpoint). |
+| `VOLVO_CLIENT_SECRET` | *(empty)* | OAuth2 client secret. |
+| `VOLVO_REFRESH_TOKEN` | *(empty)* | Initial refresh token seed; rotated tokens are persisted to `/data/volvo_token.json`. |
+| `VOLVO_ACCESS_TOKEN` | *(empty)* | Optional direct bearer token if not using the refresh-token flow. |
+| `VOLVO_TOKEN_URL` | `https://auth.volvocars.com/realms/volvocars/protocol/openid-connect/token` | OAuth2 token endpoint (Keycloak). |
+| `VOLVO_API_BASE_URL` | `https://api.volvocars.com/energy/v2` | Energy API v2 base URL. |
+| `VOLVO_POLL_INTERVAL_SECONDS` | `60` | Minimum `1` (HAOS schema: `10..3600`). |
+
+### Phase 3 (Optional Shelly Pro 3EM Local RPC)
+
+| Variable | Default | Notes / Validation |
+| --- | --- | --- |
+| `ENABLE_SHELLY` | `false` | Enables Shelly poller when `true` and `SHELLY_IP` is set. |
+| `SHELLY_IP` | *(empty)* | IP/hostname or full URL (`http://` is prefixed automatically if omitted). |
+| `SHELLY_SINGLE_PHASE` | `false` | `false` reads `em:0`/`emdata:0`; `true` reads `em1:<ch>`/`em1data:<ch>`. |
+| `SHELLY_PHASE_CHANNEL` | `0` | Channel index `0..2` used when `SHELLY_SINGLE_PHASE=true`. |
+| `SHELLY_ACTIVE_THRESHOLD_W` | `50.0` | Minimum Watts (`>= 0`) to classify charging as home charging. |
+| `SHELLY_POLL_INTERVAL_SECONDS` | `10` | Minimum `1` (HAOS schema: `2..300`). |
+| `SHELLY_USERNAME` | *(empty)* | Optional HTTP Basic Auth user (defaults to `admin` if password is set). |
+| `SHELLY_PASSWORD` | *(empty)* | Optional HTTP Basic Auth password. |
+
+---
+
+## Embedded Web UI & HTTP API
+
+The Go server listens on `http://0.0.0.0:8099` (IPv4 `tcp4`) and serves both the embedded React frontend and JSON/SSE API:
+
+### Web UI Tabs
+- **Dashboard** (`#dashboard`): Victron GX device-name callout (`Copy Name`), formatted SKI (`Copy SKI`), pairing status badge, 4 telemetry cards (Power, Energy Counter, Car Connection, Volvo Battery SoC), and a live auto-scrolling log console with level/module/search filters.
+- **How It Works & Pairing Guide** (`#guide`): Live Victron GX identity readout, 4-step pairing walkthrough, 3-phase pipeline diagram, public charger filtering explanation, `/data` file table, and deployment notes.
+
+### API Endpoints
+| Endpoint | Description |
+| --- | --- |
+| `GET /api/health` | Returns `{"status":"ok"}` (used by Docker `HEALTHCHECK`). |
+| `GET /api/status` | Returns JSON snapshot with `service`, `modules`, `eebus` (including `device_name`, `mdns_service_name`, `brand`, `model`, `serial`, `device_type`, `ski`, `ship_id`, peers, discovered services), and `telemetry`. |
+| `GET /api/logs?limit=200&level=ALL&module=ALL` | Returns up to the last 200 structured log entries from the in-memory ring buffer. |
+| `GET /api/logs/stream?level=ALL&module=ALL` | Server-Sent Events (`event: log`) live stream with 20s `: ping` keep-alives. |
+
+---
+
+## Persistent Files (`/data`)
+
+| File | Permissions | Purpose |
+| --- | --- | --- |
+| `eebus-cert.pem` | `0644` | Self-signed ECDSA P-256 certificate (keeps SKI constant across restarts). |
+| `eebus-key.pem` | `0600` | Matching ECDSA P-256 private key. |
+| `eebus-trusted-peers.json` | `0600` | Persisted paired/trusted Victron GX peers restored on startup. |
+| `volvo_token.json` | `0600` | Latest rotated Volvo OAuth2 access and refresh tokens (written atomically). |
+| `options.json` | *(read-only)* | Home Assistant OS add-on options file (optional fallback). |
+
+---
+
+## Local Development & Verification
+
+Prerequisites: **Node.js 22+**, **Go 1.25+** (or Go with `GOTOOLCHAIN=auto`), and **Docker**.
+
+```bash
+# 1. Build the React frontend FIRST (embedded into Go via //go:embed all:ui/dist)
+npm --prefix ui run build
+
+# 2. Tidy, vet, and run race-enabled Go tests
+go mod tidy
+go vet ./...
+go test -race -v ./...
+
+# 3. Build the multi-stage production container image
+docker build -t car-virtual-charger:latest .
+```
+
+For frontend hot-reload during development, `ui/vite.config.js` proxies `/api` requests to `http://localhost:8099`.
+
+---
+
+## Troubleshooting
+
+- **Victron GX does not discover `CarVirtualCharger`:**
+  - Verify `network_mode: host` (Linux Docker) or `host_network: true` (HAOS) and that the GX device is on the same broadcast/multicast subnet (UDP `5353` not blocked by VLAN/firewall).
+  - Try specifying `EEBUS_INTERFACES=eth0` (replace with your LAN NIC) if the host has multiple virtual/VPN interfaces.
+  - Confirm `LOG_LEVEL=DEBUG` logs show mDNS announcements without errors.
+- **SKI changed unexpectedly:**
+  - Check that `./data` (or `/data`) is mounted persistently and contains both `eebus-cert.pem` and `eebus-key.pem`. Deleting or failing to mount `/data` causes a fresh certificate/SKI to be generated.
+- **Volvo API returns `401` / refresh failure:**
+  - Volvo rotates refresh tokens on every refresh and invalidates the old token immediately. Confirm `/data/volvo_token.json` is writable. To re-seed with a brand-new token, set the new `VOLVO_REFRESH_TOKEN` in `.env` and restart (the poller detects a changed seed via `source_refresh_tag`).
+- **Shelly poll fails with `missing 3-phase key "em:0"` or `missing single-phase key "em1:0"`:**
+  - Check whether your Shelly Pro 3EM is configured in 3-phase (`SHELLY_SINGLE_PHASE=false`) or monophase (`SHELLY_SINGLE_PHASE=true`, with `SHELLY_PHASE_CHANNEL=0|1|2`).
+- **Web UI unreachable under Windows `wslc`:**
+  - Run with `-p 0.0.0.0:8099:8099` (the Go server already binds IPv4 `tcp4` on `0.0.0.0:8099`) and open `http://127.0.0.1:8099` in Chrome (avoids IPv6 `::1` resolution).
+
+---
+
+## Contributing & AI Agent Guide
+
+See [AGENTS.md](AGENTS.md) for non-negotiable architectural invariants, exact library gotchas, copy-paste modification recipes, and the required verification checklist.
