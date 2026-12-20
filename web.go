@@ -31,6 +31,11 @@ type WebServer struct {
 	volvoOAuthURLFn    func(redirectURI string) (string, string, error)
 	volvoOAuthExchFn   func(ctx context.Context, code, redirectURI, state string) error
 	volvoTokenSaveFn   func(token string) error
+	volvoPollNowFn     func()
+}
+
+func (ws *WebServer) SetVolvoPollNowHandler(fn func()) {
+	ws.volvoPollNowFn = fn
 }
 
 func (ws *WebServer) SetVolvoTokenHandler(fn func(token string) error) {
@@ -89,6 +94,7 @@ func NewWebServer(cfg Config, logger *RingLogger, state *AppState) (*WebServer, 
 	mux.HandleFunc("GET /api/volvo/oauth/url", ws.handleVolvoOAuthURL)
 	mux.HandleFunc("POST /api/volvo/oauth/exchange", ws.handleVolvoOAuthExchange)
 	mux.HandleFunc("POST /api/volvo/token", ws.handleVolvoDirectToken)
+	mux.HandleFunc("POST /api/volvo/poll", ws.handleVolvoPollNow)
 	mux.Handle("/", ws.handleStatic())
 
 	ws.server = &http.Server{
@@ -302,6 +308,15 @@ func (ws *WebServer) handleVolvoDirectToken(w http.ResponseWriter, r *http.Reque
 		"status": "token_saved",
 		"oauth":  status,
 	})
+}
+
+func (ws *WebServer) handleVolvoPollNow(w http.ResponseWriter, r *http.Request) {
+	if ws.volvoPollNowFn == nil {
+		writeJSON(w, http.StatusServiceUnavailable, map[string]string{"error": "Car poller is not active"})
+		return
+	}
+	ws.volvoPollNowFn()
+	writeJSON(w, http.StatusOK, map[string]string{"status": "poll_triggered"})
 }
 
 func (ws *WebServer) handleStatus(w http.ResponseWriter, r *http.Request) {

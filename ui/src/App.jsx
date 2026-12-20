@@ -80,6 +80,7 @@ export default function App() {
     }
   });
   const [directTokenInput, setDirectTokenInput] = useState('');
+  const [pollBusy, setPollBusy] = useState(false);
   const [selectedCarProvider, setSelectedCarProvider] = useState(() => {
     try {
       return window.localStorage.getItem('pfc_car_provider') || 'volvo';
@@ -390,6 +391,17 @@ export default function App() {
       });
     } finally {
       setOauthBusy(false);
+    }
+  };
+
+  const handlePollNow = async () => {
+    setPollBusy(true);
+    try {
+      await fetch('./api/volvo/poll', { method: 'POST' });
+    } catch {
+      // ignore transient errors; status updates automatically
+    } finally {
+      setTimeout(() => setPollBusy(false), 700);
     }
   };
 
@@ -874,8 +886,17 @@ export default function App() {
                 </span>
                 <span>
                   Car poll: {formatTime(telemetry.last_volvo_poll_at)}
-                  {telemetry.car_poll_mode ? ` (${telemetry.car_poll_mode})` : ''}
+                  {telemetry.car_poll_mode ? ` (${telemetry.car_poll_mode}${telemetry.car_poll_mode === 'idle' ? ' · 15m' : ''})` : ''}
                 </span>
+                <button
+                  type="button"
+                  id="poll-car-now-button"
+                  className="btn btn-sm"
+                  onClick={handlePollNow}
+                  disabled={pollBusy || !phase2?.enabled}
+                >
+                  {pollBusy ? 'Polling…' : 'Poll Car Now'}
+                </button>
                 {telemetry.last_volvo_error && (
                   <span className="poll-error">{telemetry.last_volvo_error}</span>
                 )}

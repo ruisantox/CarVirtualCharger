@@ -12,7 +12,7 @@ import (
 	"github.com/enbility/spine-go/model"
 )
 
-const appVersion = "1.6.1"
+const appVersion = "1.6.2"
 
 type ServiceMeta struct {
 	Name          string    `json:"name"`
@@ -711,6 +711,7 @@ func main() {
 	webServer.SetPairHandler(bridge.PairRemoteService)
 	webServer.SetSessionsHandler(sessionStore.List)
 	if volvoPoller != nil {
+		webServer.SetVolvoPollNowHandler(volvoPoller.TriggerPoll)
 		webServer.SetVolvoTokenHandler(func(token string) error {
 			if err := volvoPoller.SaveDirectAccessToken(token); err != nil {
 				return err
@@ -740,7 +741,7 @@ func main() {
 			logger.Warnf("core", "Failed to save control state: %v", err)
 		}
 		pushTelemetry(t)
-		if active && volvoPoller != nil {
+		if volvoPoller != nil {
 			volvoPoller.TriggerPoll()
 		}
 		logger.Infof("core", "Manual home charging session set to %v", active)
@@ -752,6 +753,9 @@ func main() {
 			logger.Warnf("core", "Failed to save control state: %v", err)
 		}
 		pushTelemetry(t)
+		if volvoPoller != nil {
+			volvoPoller.TriggerPoll()
+		}
 		logger.Infof("core", "Victron ESS control set to %v", enabled)
 		return t
 	})

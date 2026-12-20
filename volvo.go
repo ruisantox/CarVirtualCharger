@@ -20,7 +20,7 @@ import (
 )
 
 const (
-	defaultVolvoIdlePollInterval = 5 * time.Minute
+	defaultVolvoIdlePollInterval = 15 * time.Minute
 	defaultVolvoOAuthScopes      = "openid energy:state:read energy:capability:read"
 	oauthStateTTL                = 15 * time.Minute
 )

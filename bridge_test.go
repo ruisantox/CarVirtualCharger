@@ -558,6 +558,10 @@ func TestWebServerEndpointsAndSSE(t *testing.T) {
 	store := NewSessionStore(cfg.DataDir, logger)
 	state.SetSessionStore(store)
 	ws.SetSessionsHandler(store.List)
+	var pollTriggered bool
+	ws.SetVolvoPollNowHandler(func() {
+		pollTriggered = true
+	})
 	if err := ws.Start(); err != nil {
 		t.Fatalf("WebServer Start failed: %v", err)
 	}
@@ -718,6 +722,16 @@ func TestWebServerEndpointsAndSSE(t *testing.T) {
 	_ = sessResp.Body.Close()
 	if sessResp.StatusCode != http.StatusOK || len(sessions) == 0 {
 		t.Fatalf("expected persisted session in GET /api/sessions: status=%d len=%d", sessResp.StatusCode, len(sessions))
+	}
+
+	// 10. POST /api/volvo/poll
+	pollResp, err := http.Post(baseURL+"/api/volvo/poll", "application/json", nil)
+	if err != nil {
+		t.Fatalf("POST /api/volvo/poll failed: %v", err)
+	}
+	_ = pollResp.Body.Close()
+	if pollResp.StatusCode != http.StatusOK || !pollTriggered {
+		t.Fatalf("expected POST /api/volvo/poll to trigger handler: status=%d triggered=%v", pollResp.StatusCode, pollTriggered)
 	}
 }
 
