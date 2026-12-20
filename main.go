@@ -12,7 +12,7 @@ import (
 	"github.com/enbility/spine-go/model"
 )
 
-const appVersion = "1.7.3"
+const appVersion = "1.8.0"
 
 type ServiceMeta struct {
 	Name          string    `json:"name"`
@@ -718,8 +718,52 @@ func main() {
 		}
 	}
 
+	// Initialize TeslaPoller whenever client creds exist OR Tesla is enabled.
+	var teslaPoller *TeslaPoller
+	if cfg.EnableTesla || (cfg.TeslaClientID != "" && cfg.TeslaClientSecret != "") || cfg.TeslaVIN != "" {
+		var tpErr error
+		teslaPoller, tpErr = NewTeslaPoller(cfg, logger, nil)
+		if tpErr != nil {
+			logger.Errorf("tesla", "Failed to initialize Tesla poller: %v", tpErr)
+		}
+	}
+
 	webServer.SetPairHandler(bridge.PairRemoteService)
 	webServer.SetSessionsHandler(sessionStore.List)
+	if teslaPoller != nil {
+		webServer.SetTeslaPollNowHandler(teslaPoller.TriggerPoll)
+		webServer.SetTeslaTokenHandler(func(token string) error {
+			if err := teslaPoller.SaveDirectAccessToken(token); err != nil {
+				return err
+			}
+			if cfg.EnableTesla && cfg.TeslaVIN != "" {
+				state.SetPhase2Status(true, true, "starting", "Direct access token saved; polling Car API (Tesla)")
+			}
+			return nil
+		})
+		webServer.SetTeslaTokenClearHandler(func() error {
+			if err := teslaPoller.ClearTokens(); err != nil {
+				return err
+			}
+			if cfg.EnableTesla && cfg.TeslaVIN != "" {
+				state.SetPhase2Status(true, false, "unconfigured", "Disconnected — complete OAuth2 login in the Web UI")
+			}
+			return nil
+		})
+		webServer.SetTeslaOAuthHandlers(
+			teslaPoller.OAuthStatus,
+			teslaPoller.BuildOAuthAuthURL,
+			func(ctx context.Context, code, redirectURI, stateNonce string) error {
+				if err := teslaPoller.ExchangeOAuthCode(ctx, code, redirectURI, stateNonce); err != nil {
+					return err
+				}
+				if cfg.EnableTesla && cfg.TeslaVIN != "" {
+					state.SetPhase2Status(true, true, "starting", "OAuth2 token saved; polling Car API (Tesla)")
+				}
+				return nil
+			},
+		)
+	}
 	if volvoPoller != nil {
 		webServer.SetVolvoPollNowHandler(volvoPoller.TriggerPoll)
 		webServer.SetVolvoTokenHandler(func(token string) error {
@@ -807,8 +851,46 @@ func main() {
 
 	var wg sync.WaitGroup
 
+	if cfg.EnableTesla && !cfg.EnableVolvo {
+		if teslaPoller == nil {
+			state.SetPhase2Status(true, false, "error", "Failed to initialize Tesla poller")
+		} else if teslaOK, teslaReason := cfg.TeslaConfigured(); !teslaOK && cfg.TeslaVIN != "" {
+			logger.Infof("tesla", "Car Tesla waiting for Test Access Token or OAuth2 login in Web UI")
+			state.SetPhase2Status(true, true, "unconfigured", "Paste a Test Access Token or complete OAuth2 login in the Web UI")
+			wg.Add(1)
+			go func() {
+				defer wg.Done()
+				teslaPoller.RunAdaptive(ctx, func() bool {
+					t := state.CurrentTelemetry()
+					return t.HomeChargingActive || t.ManualHomeCharge
+				}, func(st VolvoState) {
+					t := state.UpdateVolvo(st)
+					pushTelemetry(t)
+				})
+			}()
+		} else if !teslaOK {
+			logger.Warnf("tesla", "Car Tesla enabled but unconfigured (%s); degrading gracefully", teslaReason)
+			state.SetPhase2Status(true, false, "unconfigured", teslaReason)
+		} else {
+			state.SetPhase2Status(true, true, "starting", "Starting Tesla Fleet API poller")
+			wg.Add(1)
+			go func() {
+				defer wg.Done()
+				teslaPoller.RunAdaptive(ctx, func() bool {
+					t := state.CurrentTelemetry()
+					return t.HomeChargingActive || t.ManualHomeCharge
+				}, func(st VolvoState) {
+					t := state.UpdateVolvo(st)
+					pushTelemetry(t)
+				})
+			}()
+		}
+	}
+
 	// Optional Car API (Volvo Energy API v2) with adaptive polling
-	if !cfg.EnableVolvo {
+	if cfg.EnableTesla && !cfg.EnableVolvo {
+		// Tesla Fleet API is active as the primary Car API provider.
+	} else if !cfg.EnableVolvo {
 		logger.Infof("volvo", "Car (Volvo) module disabled (ENABLE_VOLVO=false)")
 		state.SetPhase2Status(false, false, "disabled", "disabled (ENABLE_VOLVO=false)")
 	} else if volvoPoller == nil {

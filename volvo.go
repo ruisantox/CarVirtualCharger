@@ -761,16 +761,23 @@ func (p *VolvoPoller) CheckCapabilities(ctx context.Context) {
 	}
 }
 
-// adaptiveInterval selects the active poll interval when charging/plugged/at-home
-// and backs off to a slower idle interval when the vehicle is disconnected/parked.
+// adaptiveInterval selects a 20s poll interval while actively charging,
+// the configured active poll interval when plugged/at-home, and backs off
+// to a slower 15m idle interval when the vehicle is disconnected/parked.
 func (p *VolvoPoller) adaptiveInterval(st VolvoState, homeActive bool) (time.Duration, string) {
+	if st.Available && st.ChargingStatus == "CHARGING" {
+		chargingInterval := p.cfg.VolvoPollInterval
+		if chargingInterval > 20*time.Second || chargingInterval < 10*time.Second {
+			chargingInterval = 20 * time.Second
+		}
+		return chargingInterval, "charging"
+	}
 	active := p.cfg.VolvoPollInterval
 	idle := defaultVolvoIdlePollInterval
 	if active > idle {
 		idle = active
 	}
-	isEngaged := homeActive ||
-		(st.Available && (st.ChargerConnectionStatus == "CONNECTED" || st.ChargingStatus == "CHARGING"))
+	isEngaged := homeActive || (st.Available && st.ChargerConnectionStatus == "CONNECTED")
 	if isEngaged {
 		return active, "active"
 	}

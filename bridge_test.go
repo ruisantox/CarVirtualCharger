@@ -836,6 +836,10 @@ func TestVolvoAdaptivePollingAndOAuthHelper(t *testing.T) {
 	if modeManual != "active" || dManual != 60*time.Second {
 		t.Fatalf("expected active/60s during manual home charge, got %s/%s", modeManual, dManual)
 	}
+	dCharging, modeCharging := poller.adaptiveInterval(VolvoState{Available: true, ChargerConnectionStatus: "CONNECTED", ChargingStatus: "CHARGING"}, false)
+	if modeCharging != "charging" || dCharging != 20*time.Second {
+		t.Fatalf("expected charging/20s while actively charging, got %s/%s", modeCharging, dCharging)
+	}
 
 	// OAuth2 URL generation + code exchange via full pasted callback URL
 	authURL, state, err := poller.BuildOAuthAuthURL("http://localhost:8099/callback")
@@ -884,5 +888,93 @@ func TestVolvoAdaptivePollingAndOAuthHelper(t *testing.T) {
 	}
 	if _, err := os.Stat(cfgDirect.VolvoTokenFile()); !os.IsNotExist(err) {
 		t.Fatalf("expected volvo_token.json to be removed, err=%v", err)
+	}
+}
+
+func TestTeslaOAuthAndChargeState(t *testing.T) {
+	var tokenCalls int
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set("Content-Type", "application/json")
+		switch {
+		case r.Method == http.MethodPost && r.URL.Path == "/oauth2/v3/token":
+			tokenCalls++
+			_ = r.ParseForm()
+			if r.FormValue("grant_type") == "authorization_code" && r.FormValue("code_verifier") == "" {
+				w.WriteHeader(http.StatusBadRequest)
+				_, _ = w.Write([]byte(`{"error":"missing_pkce"}`))
+				return
+			}
+			_, _ = w.Write([]byte(`{"access_token":"tesla-access-1","refresh_token":"tesla-refresh-1","token_type":"Bearer","expires_in":3600}`))
+		case r.Method == http.MethodGet && strings.Contains(r.URL.Path, "/vehicle_data"):
+			if r.Header.Get("Authorization") != "Bearer tesla-access-1" {
+				w.WriteHeader(http.StatusUnauthorized)
+				return
+			}
+			_, _ = w.Write([]byte(`{"response":{"charge_state":{"battery_level":74,"battery_range":186.4,"charging_state":"Charging","charge_limit_soc":80,"time_to_full_charge":1.5,"charger_power":7.4,"charge_current_request":32,"fast_charger_present":false}}}`))
+		default:
+			w.WriteHeader(http.StatusNotFound)
+		}
+	}))
+	defer srv.Close()
+
+	cfg := testBaseConfig(t)
+	cfg.EnableTesla = true
+	cfg.TeslaVIN = "5YJ3E1EA7JF000001"
+	cfg.TeslaClientID = "tesla-cid"
+	cfg.TeslaClientSecret = "tesla-csec"
+	cfg.TeslaRegion = "eu"
+	cfg.TeslaAuthURL = srv.URL + "/oauth2/v3/authorize"
+	cfg.TeslaTokenURL = srv.URL + "/oauth2/v3/token"
+	cfg.TeslaAPIBaseURL = srv.URL
+	cfg.TeslaPollInterval = 60 * time.Second
+
+	logger := NewRingLogger(LevelDebug)
+	logger.SetOutput(io.Discard)
+	poller, err := NewTeslaPoller(cfg, logger, srv.Client())
+	if err != nil {
+		t.Fatalf("NewTeslaPoller failed: %v", err)
+	}
+
+	authURL, state, err := poller.BuildOAuthAuthURL("https://my.home-assistant.io/redirect/oauth")
+	if err != nil {
+		t.Fatalf("Tesla BuildOAuthAuthURL failed: %v", err)
+	}
+	if !strings.Contains(authURL, "code_challenge_method=S256") || !strings.Contains(authURL, "vehicle_device_data") {
+		t.Fatalf("unexpected Tesla authURL: %q", authURL)
+	}
+
+	pasted := "https://my.home-assistant.io/redirect/oauth?code=tcode-1&state=" + state
+	if err := poller.ExchangeOAuthCode(context.Background(), pasted, "https://my.home-assistant.io/redirect/oauth", ""); err != nil {
+		t.Fatalf("Tesla ExchangeOAuthCode failed: %v", err)
+	}
+	if tokenCalls != 1 {
+		t.Fatalf("expected 1 token exchange call, got %d", tokenCalls)
+	}
+
+	st, err := poller.PollOnce(context.Background())
+	if err != nil {
+		t.Fatalf("Tesla PollOnce failed: %v", err)
+	}
+	if st.ChargerConnectionStatus != "CONNECTED" || st.ChargingStatus != "CHARGING" || st.ChargingType != "AC" {
+		t.Fatalf("unexpected Tesla charge state: %+v", st)
+	}
+	if st.BatteryChargeLevel == nil || *st.BatteryChargeLevel != 74 {
+		t.Fatalf("expected SoC 74, got %+v", st.BatteryChargeLevel)
+	}
+	if st.ChargingPowerW == nil || *st.ChargingPowerW != 7400 {
+		t.Fatalf("expected ChargingPowerW 7400, got %+v", st.ChargingPowerW)
+	}
+	if st.ElectricRangeKm == nil || *st.ElectricRangeKm != 300 {
+		t.Fatalf("expected ElectricRangeKm 300, got %+v", st.ElectricRangeKm)
+	}
+	if st.EstimatedChargeMinutes == nil || *st.EstimatedChargeMinutes != 90 {
+		t.Fatalf("expected EstimatedChargeMinutes 90, got %+v", st.EstimatedChargeMinutes)
+	}
+
+	if err := poller.ClearTokens(); err != nil {
+		t.Fatalf("Tesla ClearTokens failed: %v", err)
+	}
+	if _, err := os.Stat(cfg.TeslaTokenFile()); !os.IsNotExist(err) {
+		t.Fatalf("expected tesla_token.json removed, err=%v", err)
 	}
 }

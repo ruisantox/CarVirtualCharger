@@ -34,6 +34,34 @@ type WebServer struct {
 	volvoTokenSaveFn   func(token string) error
 	volvoTokenClearFn  func() error
 	volvoPollNowFn     func()
+	teslaOAuthStatusFn func() VolvoOAuthStatus
+	teslaOAuthURLFn    func(redirectURI string) (string, string, error)
+	teslaOAuthExchFn   func(ctx context.Context, code, redirectURI, state string) error
+	teslaTokenSaveFn   func(token string) error
+	teslaTokenClearFn  func() error
+	teslaPollNowFn     func()
+}
+
+func (ws *WebServer) SetTeslaPollNowHandler(fn func()) {
+	ws.teslaPollNowFn = fn
+}
+
+func (ws *WebServer) SetTeslaTokenHandler(fn func(token string) error) {
+	ws.teslaTokenSaveFn = fn
+}
+
+func (ws *WebServer) SetTeslaTokenClearHandler(fn func() error) {
+	ws.teslaTokenClearFn = fn
+}
+
+func (ws *WebServer) SetTeslaOAuthHandlers(
+	statusFn func() VolvoOAuthStatus,
+	urlFn func(redirectURI string) (string, string, error),
+	exchangeFn func(ctx context.Context, code, redirectURI, state string) error,
+) {
+	ws.teslaOAuthStatusFn = statusFn
+	ws.teslaOAuthURLFn = urlFn
+	ws.teslaOAuthExchFn = exchangeFn
 }
 
 func (ws *WebServer) SetVolvoPollNowHandler(fn func()) {
@@ -102,6 +130,12 @@ func NewWebServer(cfg Config, logger *RingLogger, state *AppState) (*WebServer, 
 	mux.HandleFunc("POST /api/volvo/token", ws.handleVolvoDirectToken)
 	mux.HandleFunc("DELETE /api/volvo/token", ws.handleVolvoClearToken)
 	mux.HandleFunc("POST /api/volvo/poll", ws.handleVolvoPollNow)
+	mux.HandleFunc("GET /api/tesla/oauth/status", ws.handleTeslaOAuthStatus)
+	mux.HandleFunc("GET /api/tesla/oauth/url", ws.handleTeslaOAuthURL)
+	mux.HandleFunc("POST /api/tesla/oauth/exchange", ws.handleTeslaOAuthExchange)
+	mux.HandleFunc("POST /api/tesla/token", ws.handleTeslaDirectToken)
+	mux.HandleFunc("DELETE /api/tesla/token", ws.handleTeslaClearToken)
+	mux.HandleFunc("POST /api/tesla/poll", ws.handleTeslaPollNow)
 	mux.Handle("/", ws.handleStatic())
 
 	ws.server = &http.Server{
@@ -374,6 +408,119 @@ func (ws *WebServer) handleVolvoPollNow(w http.ResponseWriter, r *http.Request) 
 		return
 	}
 	ws.volvoPollNowFn()
+	writeJSON(w, http.StatusOK, map[string]string{"status": "poll_triggered"})
+}
+
+func (ws *WebServer) handleTeslaOAuthStatus(w http.ResponseWriter, r *http.Request) {
+	if ws.teslaOAuthStatusFn == nil {
+		writeJSON(w, http.StatusOK, VolvoOAuthStatus{
+			AuthEndpoint: defaultTeslaAuthURL,
+			Scopes:       defaultTeslaOAuthScopes,
+		})
+		return
+	}
+	writeJSON(w, http.StatusOK, ws.teslaOAuthStatusFn())
+}
+
+func (ws *WebServer) handleTeslaOAuthURL(w http.ResponseWriter, r *http.Request) {
+	if ws.teslaOAuthURLFn == nil {
+		writeJSON(w, http.StatusServiceUnavailable, map[string]string{"error": "Tesla OAuth2 helper unavailable (set tesla_client_id and tesla_client_secret first)"})
+		return
+	}
+	redirectURI := strings.TrimSpace(r.URL.Query().Get("redirect_uri"))
+	authURL, state, err := ws.teslaOAuthURLFn(redirectURI)
+	if err != nil {
+		writeJSON(w, http.StatusBadRequest, map[string]string{"error": err.Error()})
+		return
+	}
+	writeJSON(w, http.StatusOK, map[string]string{
+		"auth_url": authURL,
+		"state":    state,
+	})
+}
+
+func (ws *WebServer) handleTeslaOAuthExchange(w http.ResponseWriter, r *http.Request) {
+	if ws.teslaOAuthExchFn == nil {
+		writeJSON(w, http.StatusServiceUnavailable, map[string]string{"error": "Tesla OAuth2 helper unavailable (set tesla_client_id and tesla_client_secret first)"})
+		return
+	}
+	var req struct {
+		Code        string `json:"code"`
+		RedirectURI string `json:"redirect_uri"`
+		State       string `json:"state"`
+	}
+	if err := json.NewDecoder(http.MaxBytesReader(w, r.Body, 8192)).Decode(&req); err != nil {
+		writeJSON(w, http.StatusBadRequest, map[string]string{"error": "invalid JSON body"})
+		return
+	}
+	ctx, cancel := context.WithTimeout(r.Context(), 20*time.Second)
+	defer cancel()
+	if err := ws.teslaOAuthExchFn(ctx, req.Code, req.RedirectURI, req.State); err != nil {
+		ws.logger.Warnf("tesla", "OAuth2 code exchange failed: %v", err)
+		writeJSON(w, http.StatusBadRequest, map[string]string{"error": err.Error()})
+		return
+	}
+	status := VolvoOAuthStatus{}
+	if ws.teslaOAuthStatusFn != nil {
+		status = ws.teslaOAuthStatusFn()
+	}
+	writeJSON(w, http.StatusOK, map[string]any{
+		"status": "connected",
+		"oauth":  status,
+	})
+}
+
+func (ws *WebServer) handleTeslaDirectToken(w http.ResponseWriter, r *http.Request) {
+	if ws.teslaTokenSaveFn == nil {
+		writeJSON(w, http.StatusServiceUnavailable, map[string]string{"error": "Tesla token handler unavailable (enable Tesla and set tesla_vin)"})
+		return
+	}
+	var req struct {
+		AccessToken string `json:"access_token"`
+	}
+	if err := json.NewDecoder(http.MaxBytesReader(w, r.Body, 16384)).Decode(&req); err != nil {
+		writeJSON(w, http.StatusBadRequest, map[string]string{"error": "invalid JSON body"})
+		return
+	}
+	if err := ws.teslaTokenSaveFn(req.AccessToken); err != nil {
+		writeJSON(w, http.StatusBadRequest, map[string]string{"error": err.Error()})
+		return
+	}
+	status := VolvoOAuthStatus{}
+	if ws.teslaOAuthStatusFn != nil {
+		status = ws.teslaOAuthStatusFn()
+	}
+	writeJSON(w, http.StatusOK, map[string]any{
+		"status": "token_saved",
+		"oauth":  status,
+	})
+}
+
+func (ws *WebServer) handleTeslaClearToken(w http.ResponseWriter, r *http.Request) {
+	if ws.teslaTokenClearFn == nil {
+		writeJSON(w, http.StatusServiceUnavailable, map[string]string{"error": "Tesla token handler unavailable"})
+		return
+	}
+	if err := ws.teslaTokenClearFn(); err != nil {
+		writeJSON(w, http.StatusInternalServerError, map[string]string{"error": err.Error()})
+		return
+	}
+	status := VolvoOAuthStatus{}
+	if ws.teslaOAuthStatusFn != nil {
+		status = ws.teslaOAuthStatusFn()
+	}
+	writeJSON(w, http.StatusOK, map[string]any{
+		"status": "cleared",
+		"oauth":  status,
+	})
+}
+
+func (ws *WebServer) handleTeslaPollNow(w http.ResponseWriter, r *http.Request) {
+	if ws.teslaPollNowFn == nil {
+		writeJSON(w, http.StatusServiceUnavailable, map[string]string{"error": "Tesla poller is not active"})
+		return
+	}
+	ws.teslaPollNowFn()
 	writeJSON(w, http.StatusOK, map[string]string{"status": "poll_triggered"})
 }
 

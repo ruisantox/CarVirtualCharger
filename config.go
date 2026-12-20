@@ -21,7 +21,11 @@ const (
 	defaultEEBUSSerial        = "PFC-000001"
 	defaultVolvoTokenURL      = "https://auth.volvocars.com/realms/volvocars/protocol/openid-connect/token"
 	defaultVolvoAPIBaseURL    = "https://api.volvocars.com/energy/v2"
-	defaultVolvoPollSeconds   = 60
+	defaultVolvoPollSeconds   = 20
+	defaultTeslaAuthURL       = "https://auth.tesla.com/oauth2/v3/authorize"
+	defaultTeslaTokenURL      = "https://fleet-auth.prd.vn.cloud.tesla.com/oauth2/v3/token"
+	defaultTeslaRegion        = "eu"
+	defaultTeslaPollSeconds   = 60
 	defaultShellyPollSeconds  = 10
 	defaultShellyThresholdW   = 50.0
 	defaultSinglePhaseMinW    = 1380.0
@@ -49,7 +53,7 @@ type Config struct {
 	EEBUSMinPowerW    float64
 	EEBUSMaxPowerW    float64
 
-	// Phase 2: Volvo Energy API v2
+	// Car API: Volvo Energy API v2
 	EnableVolvo       bool
 	VolvoVIN          string
 	VolvoAPIKey       string
@@ -60,6 +64,19 @@ type Config struct {
 	VolvoTokenURL     string
 	VolvoAPIBaseURL   string
 	VolvoPollInterval time.Duration
+
+	// Car API: Tesla Fleet API
+	EnableTesla       bool
+	TeslaVIN          string
+	TeslaClientID     string
+	TeslaClientSecret string
+	TeslaRegion       string
+	TeslaRefreshToken string
+	TeslaAccessToken  string
+	TeslaAuthURL      string
+	TeslaTokenURL     string
+	TeslaAPIBaseURL   string
+	TeslaPollInterval time.Duration
 
 	// Phase 3: Shelly Pro 3EM
 	EnableShelly          bool
@@ -188,6 +205,21 @@ func LoadConfig() (Config, error) {
 	if err != nil {
 		return Config{}, err
 	}
+	enableTesla, err := src.getBool("ENABLE_TESLA", false)
+	if err != nil {
+		return Config{}, err
+	}
+	teslaPollSec, err := src.getInt("TESLA_POLL_INTERVAL_SECONDS", defaultTeslaPollSeconds)
+	if err != nil {
+		return Config{}, err
+	}
+	teslaRegion := strings.ToLower(src.getString("TESLA_REGION", defaultTeslaRegion))
+	switch teslaRegion {
+	case "eu", "na", "ap", "cn":
+	default:
+		return Config{}, fmt.Errorf("invalid TESLA_REGION=%q (expected eu, na, ap, or cn)", teslaRegion)
+	}
+	defaultTeslaBase := teslaAPIBaseForRegion(teslaRegion)
 	enableShelly, err := src.getBool("ENABLE_SHELLY", false)
 	if err != nil {
 		return Config{}, err
@@ -268,6 +300,17 @@ func LoadConfig() (Config, error) {
 		VolvoTokenURL:         src.getString("VOLVO_TOKEN_URL", defaultVolvoTokenURL),
 		VolvoAPIBaseURL:       strings.TrimRight(src.getString("VOLVO_API_BASE_URL", defaultVolvoAPIBaseURL), "/"),
 		VolvoPollInterval:     time.Duration(volvoPollSec) * time.Second,
+		EnableTesla:           enableTesla,
+		TeslaVIN:              strings.ToUpper(src.getString("TESLA_VIN", "")),
+		TeslaClientID:         src.getString("TESLA_CLIENT_ID", ""),
+		TeslaClientSecret:     src.getString("TESLA_CLIENT_SECRET", ""),
+		TeslaRegion:           teslaRegion,
+		TeslaRefreshToken:     src.getString("TESLA_REFRESH_TOKEN", ""),
+		TeslaAccessToken:      src.getString("TESLA_ACCESS_TOKEN", ""),
+		TeslaAuthURL:          src.getString("TESLA_AUTH_URL", defaultTeslaAuthURL),
+		TeslaTokenURL:         src.getString("TESLA_TOKEN_URL", defaultTeslaTokenURL),
+		TeslaAPIBaseURL:       strings.TrimRight(src.getString("TESLA_API_BASE_URL", defaultTeslaBase), "/"),
+		TeslaPollInterval:     time.Duration(teslaPollSec) * time.Second,
 		EnableShelly:          enableShelly,
 		ShellyIP:              src.getString("SHELLY_IP", ""),
 		ShellySinglePhase:     shellySinglePhase,
@@ -304,6 +347,9 @@ func (c Config) Validate() error {
 	if c.VolvoPollInterval < time.Second {
 		return fmt.Errorf("VOLVO_POLL_INTERVAL_SECONDS must be >= 1")
 	}
+	if c.TeslaPollInterval < time.Second {
+		return fmt.Errorf("TESLA_POLL_INTERVAL_SECONDS must be >= 1")
+	}
 	if c.ShellyPollInterval < time.Second {
 		return fmt.Errorf("SHELLY_POLL_INTERVAL_SECONDS must be >= 1")
 	}
@@ -315,6 +361,44 @@ func (c Config) Validate() error {
 
 func (c Config) VolvoTokenFile() string {
 	return filepath.Join(c.DataDir, "volvo_token.json")
+}
+
+func (c Config) TeslaTokenFile() string {
+	return filepath.Join(c.DataDir, "tesla_token.json")
+}
+
+func teslaAPIBaseForRegion(region string) string {
+	switch strings.ToLower(strings.TrimSpace(region)) {
+	case "na":
+		return "https://fleet-api.prd.na.vn.cloud.tesla.com"
+	case "ap":
+		return "https://fleet-api.prd.ap.vn.cloud.tesla.com"
+	case "cn":
+		return "https://fleet-api.prd.cn.vn.cloud.tesla.cn"
+	default:
+		return "https://fleet-api.prd.eu.vn.cloud.tesla.com"
+	}
+}
+
+func (c Config) TeslaConfigured() (bool, string) {
+	if !c.EnableTesla {
+		return false, "disabled (ENABLE_TESLA=false)"
+	}
+	var missing []string
+	if c.TeslaVIN == "" {
+		missing = append(missing, "TESLA_VIN")
+	}
+	_, tokenFileErr := os.Stat(c.TeslaTokenFile())
+	hasTokenFile := tokenFileErr == nil
+	hasRefreshAuth := (c.TeslaRefreshToken != "" || hasTokenFile) && c.TeslaClientID != "" && c.TeslaClientSecret != ""
+	hasDirectToken := c.TeslaAccessToken != ""
+	if !hasRefreshAuth && !hasDirectToken {
+		missing = append(missing, "TESLA_REFRESH_TOKEN+TESLA_CLIENT_ID+TESLA_CLIENT_SECRET (or TESLA_ACCESS_TOKEN)")
+	}
+	if len(missing) > 0 {
+		return false, "missing " + strings.Join(missing, ", ")
+	}
+	return true, "configured"
 }
 
 func (c Config) VolvoConfigured() (bool, string) {

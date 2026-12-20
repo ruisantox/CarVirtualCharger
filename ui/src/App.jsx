@@ -166,9 +166,10 @@ export default function App() {
 
   useEffect(() => {
     let active = true;
+    const providerBase = selectedCarProvider === 'tesla' ? './api/tesla' : './api/volvo';
     const fetchOAuthStatus = async () => {
       try {
-        const res = await fetch('./api/volvo/oauth/status', { cache: 'no-store' });
+        const res = await fetch(`${providerBase}/oauth/status`, { cache: 'no-store' });
         if (!res.ok) return;
         const data = await res.json();
         if (active && data) setOauthStatus(data);
@@ -182,7 +183,7 @@ export default function App() {
       active = false;
       clearInterval(timer);
     };
-  }, []);
+  }, [selectedCarProvider]);
 
   useEffect(() => {
     let active = true;
@@ -344,6 +345,11 @@ export default function App() {
 
   const handleCarProviderChange = (provider) => {
     setSelectedCarProvider(provider);
+    setOauthFeedback(null);
+    setOauthAuthUrl('');
+    setOauthState('');
+    setOauthCodeInput('');
+    setDirectTokenInput('');
     try {
       window.localStorage.setItem('pfc_car_provider', provider);
     } catch {
@@ -351,11 +357,14 @@ export default function App() {
     }
   };
 
+  const providerApiBase = selectedCarProvider === 'tesla' ? './api/tesla' : './api/volvo';
+  const providerDisplayName = selectedCarProvider === 'tesla' ? 'Tesla' : 'Volvo';
+
   const handleSaveDirectToken = async () => {
     setOauthBusy(true);
     setOauthFeedback(null);
     try {
-      const res = await fetch('./api/volvo/token', {
+      const res = await fetch(`${providerApiBase}/token`, {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify({ access_token: directTokenInput.trim() }),
@@ -422,7 +431,7 @@ export default function App() {
     setOauthFeedback(null);
     try {
       const q = new URLSearchParams({ redirect_uri: oauthRedirectUri.trim() });
-      const res = await fetch(`./api/volvo/oauth/url?${q.toString()}`, { cache: 'no-store' });
+      const res = await fetch(`${providerApiBase}/oauth/url?${q.toString()}`, { cache: 'no-store' });
       const payload = await res.json().catch(() => ({}));
       if (!res.ok) {
         throw new Error(payload.error || `HTTP ${res.status}`);
@@ -447,7 +456,7 @@ export default function App() {
     setOauthBusy(true);
     setOauthFeedback(null);
     try {
-      const res = await fetch('./api/volvo/oauth/exchange', {
+      const res = await fetch(`${providerApiBase}/oauth/exchange`, {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify({
@@ -466,7 +475,7 @@ export default function App() {
       setOauthState('');
       setOauthFeedback({
         ok: true,
-        text: 'Car (Volvo) account connected! Refresh token saved to /data/volvo_token.json.',
+        text: `Car ${providerDisplayName} account connected! Refresh token saved to /data/${selectedCarProvider}_token.json.`,
       });
     } catch (err) {
       setOauthFeedback({
@@ -482,7 +491,7 @@ export default function App() {
     setOauthBusy(true);
     setOauthFeedback(null);
     try {
-      const res = await fetch('./api/volvo/token', { method: 'DELETE' });
+      const res = await fetch(`${providerApiBase}/token`, { method: 'DELETE' });
       const payload = await res.json().catch(() => ({}));
       if (!res.ok) {
         throw new Error(payload.error || `HTTP ${res.status}`);
@@ -494,7 +503,7 @@ export default function App() {
       setDirectTokenInput('');
       setOauthFeedback({
         ok: true,
-        text: 'Stored Volvo tokens cleared from memory and /data/volvo_token.json.',
+        text: `Stored ${providerDisplayName} tokens cleared from memory and /data/${selectedCarProvider}_token.json.`,
       });
     } catch (err) {
       setOauthFeedback({
@@ -553,7 +562,7 @@ export default function App() {
           <div>
             <h1>PowerFlowCharger</h1>
             <p className="brand-subtitle">
-              EEBUS Virtual EVSE Bridge for EEBUS EMS (e.g. Victron GX)
+              EEBUS Virtual EVSE Bridge for EEBUS EMS
             </p>
           </div>
         </div>
@@ -568,7 +577,7 @@ export default function App() {
           </div>
           <div className={`phase-chip ${phaseChipClass(phase2)}`} title={phase2?.detail || ''}>
             <span className="dot" />
-            <span>Car (Volvo): {phase2?.status || 'disabled'}</span>
+            <span>Car {providerDisplayName}: {phase2?.status || 'disabled'}</span>
           </div>
         </div>
       </header>
@@ -827,36 +836,29 @@ export default function App() {
                   value={selectedCarProvider}
                   onChange={(e) => handleCarProviderChange(e.target.value)}
                 >
-                  <option value="volvo">Volvo (Ready)</option>
-                  <option value="tesla">Tesla (Experimental)</option>
+                  <option value="volvo">Volvo (Energy API v2)</option>
+                  <option value="tesla">Tesla (Fleet API)</option>
                 </select>
-                {selectedCarProvider === 'volvo' ? (
-                  <span
-                    className={`status-badge ${
-                      oauthStatus?.configured
-                        ? 'badge-ok'
-                        : oauthStatus?.has_client_creds
-                          ? 'badge-warn'
-                          : 'badge-muted'
-                    }`}
-                  >
-                    <span className="dot" />
-                    <span>
-                      {oauthStatus?.configured
-                        ? oauthStatus?.has_refresh_token
-                          ? 'Connected (OAuth2)'
-                          : 'Connected (Test Token)'
-                        : oauthStatus?.has_client_creds
-                          ? 'Login Needed'
-                          : 'Setup Needed'}
-                    </span>
+                <span
+                  className={`status-badge ${
+                    oauthStatus?.configured
+                      ? 'badge-ok'
+                      : oauthStatus?.has_client_creds
+                        ? 'badge-warn'
+                        : 'badge-muted'
+                  }`}
+                >
+                  <span className="dot" />
+                  <span>
+                    {oauthStatus?.configured
+                      ? oauthStatus?.has_refresh_token
+                        ? 'Connected (OAuth2)'
+                        : 'Connected (Test Token)'
+                      : oauthStatus?.has_client_creds
+                        ? 'Login Needed'
+                        : 'Setup Needed'}
                   </span>
-                ) : (
-                  <span className="status-badge badge-warn">
-                    <span className="dot" />
-                    <span>Experimental Preview</span>
-                  </span>
-                )}
+                </span>
               </div>
               <button
                 type="button"
@@ -868,18 +870,33 @@ export default function App() {
             </div>
 
             {isCarSetupExpanded && (
-              selectedCarProvider === 'volvo' ? (
+              selectedCarProvider === 'volvo' || selectedCarProvider === 'tesla' ? (
                 <>
                   <p className="charge-control-desc">
-                    Connect with <strong>OAuth2</strong>: set <code>enable_volvo: true</code>,{' '}
-                    <code>volvo_vin</code>, <code>volvo_api_key</code>,{' '}
-                    <code>volvo_client_id</code>, and <code>volvo_client_secret</code> in Home
-                    Assistant Configuration (leave <code>volvo_refresh_token</code> blank), then
-                    authorize your Volvo ID below.
+                    {selectedCarProvider === 'tesla' ? (
+                      <>
+                        Connect with <strong>OAuth2</strong>: set <code>enable_tesla: true</code>,{' '}
+                        <code>tesla_vin</code>, <code>tesla_region</code> (<code>eu</code> /{' '}
+                        <code>na</code> / <code>ap</code> / <code>cn</code>),{' '}
+                        <code>tesla_client_id</code>, and <code>tesla_client_secret</code> in Home
+                        Assistant Configuration (leave <code>tesla_refresh_token</code> blank), then
+                        authorize your Tesla account below.
+                      </>
+                    ) : (
+                      <>
+                        Connect with <strong>OAuth2</strong>: set <code>enable_volvo: true</code>,{' '}
+                        <code>volvo_vin</code>, <code>volvo_api_key</code>,{' '}
+                        <code>volvo_client_id</code>, and <code>volvo_client_secret</code> in Home
+                        Assistant Configuration (leave <code>volvo_refresh_token</code> blank), then
+                        authorize your Volvo ID below.
+                      </>
+                    )}
                   </p>
                   <div className="oauth-grid">
                     <div className="oauth-field">
-                      <label htmlFor="oauth-redirect-uri">Redirect URI (must match Volvo Developer Portal)</label>
+                      <label htmlFor="oauth-redirect-uri">
+                        Redirect URI (must match {providerDisplayName} Developer Portal)
+                      </label>
                       <div className="oauth-input-row">
                         <input
                           id="oauth-redirect-uri"
@@ -907,7 +924,7 @@ export default function App() {
                           rel="noreferrer"
                           className="btn btn-sm btn-ctrl-on"
                         >
-                          Open Volvo Login ↗
+                          Open {providerDisplayName} Login ↗
                         </a>
                         <span className="oauth-meta">
                           After signing in, copy the full URL from your browser address bar and paste it below.
@@ -947,15 +964,21 @@ export default function App() {
                       {testTokenOpen && (
                         <div className="oauth-field">
                           <label htmlFor="volvo-direct-token-input">
-                            If filled, PowerFlowCharger uses this token directly (grab one at{' '}
-                            <a
-                              href="https://developer.volvocars.com/apis/test-access-tokens/"
-                              target="_blank"
-                              rel="noreferrer"
-                            >
-                              Volvo Test Access Tokens ↗
-                            </a>
-                            ).
+                            {selectedCarProvider === 'tesla' ? (
+                              <>If filled, PowerFlowCharger uses this Tesla Fleet API access token directly.</>
+                            ) : (
+                              <>
+                                If filled, PowerFlowCharger uses this token directly (grab one at{' '}
+                                <a
+                                  href="https://developer.volvocars.com/apis/test-access-tokens/"
+                                  target="_blank"
+                                  rel="noreferrer"
+                                >
+                                  Volvo Test Access Tokens ↗
+                                </a>
+                                ).
+                              </>
+                            )}
                           </label>
                           <div className="oauth-input-row">
                             <input
@@ -991,7 +1014,7 @@ export default function App() {
                           {oauthBusy ? 'Clearing…' : 'Disconnect / Clear Token'}
                         </button>
                         <span className="oauth-meta">
-                          Removes stored tokens from memory and <code>/data/volvo_token.json</code>.
+                          Removes stored tokens from memory and <code>/data/{selectedCarProvider}_token.json</code>.
                         </span>
                       </div>
                     )}
@@ -1308,7 +1331,8 @@ export default function App() {
                   <option value="ALL">All Modules</option>
                   <option value="core">core</option>
                   <option value="eebus">eebus</option>
-                  <option value="volvo">car (volvo)</option>
+                  <option value="volvo">car volvo</option>
+                  <option value="tesla">car tesla</option>
                   <option value="web">web</option>
                 </select>
 

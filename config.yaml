@@ -1,7 +1,7 @@
 name: "PowerFlowCharger EEBUS Bridge"
-version: "1.7.3"
+version: "1.8.0"
 slug: "powerflow_charger"
-description: "NotBurros PowerFlow virtual EEBUS EVSE bridge for EEBUS EMS systems (tested with Victron GX) and Car Web APIs (tested with Volvo; Tesla coming soon)."
+description: "NotBurros PowerFlow virtual EEBUS EVSE bridge for EEBUS EMS systems and Car Web APIs (Volvo Energy API v2 & Tesla Fleet API)."
 url: "https://github.com/ruisantox/CarVirtualCharger"
 arch:
   - aarch64
@@ -33,7 +33,15 @@ options:
   volvo_client_secret: ""
   volvo_refresh_token: ""
   volvo_access_token: ""
-  volvo_poll_interval_seconds: 60
+  volvo_poll_interval_seconds: 20
+  enable_tesla: false
+  tesla_vin: ""
+  tesla_client_id: ""
+  tesla_client_secret: ""
+  tesla_region: "eu"
+  tesla_refresh_token: ""
+  tesla_access_token: ""
+  tesla_poll_interval_seconds: 60
   enable_shelly: false
   shelly_ip: ""
   shelly_single_phase: false
@@ -56,6 +64,14 @@ schema:
   volvo_refresh_token: "password?"
   volvo_access_token: "password?"
   volvo_poll_interval_seconds: "int(10,3600)"
+  enable_tesla: "bool"
+  tesla_vin: "str?"
+  tesla_client_id: "str?"
+  tesla_client_secret: "password?"
+  tesla_region: "list(eu|na|ap|cn)"
+  tesla_refresh_token: "password?"
+  tesla_access_token: "password?"
+  tesla_poll_interval_seconds: "int(10,3600)"
   enable_shelly: "bool"
   shelly_ip: "str?"
   shelly_single_phase: "bool"
