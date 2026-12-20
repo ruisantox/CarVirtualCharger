@@ -474,8 +474,9 @@ func SessionsToCSV(list []ChargingSession) []byte {
 }
 
 type ControlState struct {
-	VictronControlEnabled bool `json:"victron_control_enabled"`
-	ManualHomeCharge      bool `json:"manual_home_charge"`
+	VictronControlEnabled bool   `json:"victron_control_enabled"`
+	ManualHomeCharge      bool   `json:"manual_home_charge"`
+	CarModel              string `json:"car_model,omitempty"`
 }
 
 func defaultControlState() ControlState {

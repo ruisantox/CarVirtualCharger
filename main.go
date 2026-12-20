@@ -5,6 +5,7 @@ import (
 	"fmt"
 	"os"
 	"os/signal"
+	"strings"
 	"sync"
 	"syscall"
 	"time"
@@ -12,7 +13,7 @@ import (
 	"github.com/enbility/spine-go/model"
 )
 
-const appVersion = "1.9.1"
+const appVersion = "1.9.2"
 
 type ServiceMeta struct {
 	Name          string    `json:"name"`
@@ -66,6 +67,9 @@ type BridgeTelemetry struct {
 	SessionEnergyWh         float64                                 `json:"session_energy_wh"`
 	CarConnected            bool                                    `json:"car_connected"`
 	CarCharging             bool                                    `json:"car_charging"`
+	CarBrand                string                                  `json:"car_brand"`
+	CarModel                string                                  `json:"car_model"`
+	CarName                 string                                  `json:"car_name"`
 	HomeChargingActive      bool                                    `json:"home_charging_active"`
 	ManualHomeCharge        bool                                    `json:"manual_home_charge"`
 	VictronControlEnabled   bool                                    `json:"victron_control_enabled"`
@@ -118,6 +122,7 @@ type AppState struct {
 	wasHomeCharging       bool
 	manualHomeCharge      bool
 	victronControlEnabled bool
+	carModel              string
 
 	lastVictronLimitW      *float64
 	lastVictronLimitA      *float64
@@ -295,6 +300,7 @@ func (s *AppState) ApplyControlState(st ControlState) BridgeTelemetry {
 	defer s.mu.Unlock()
 	s.victronControlEnabled = st.VictronControlEnabled
 	s.manualHomeCharge = st.ManualHomeCharge
+	s.carModel = strings.TrimSpace(st.CarModel)
 	return s.recomputeLocked()
 }
 
@@ -304,7 +310,54 @@ func (s *AppState) ControlState() ControlState {
 	return ControlState{
 		VictronControlEnabled: s.victronControlEnabled,
 		ManualHomeCharge:      s.manualHomeCharge,
+		CarModel:              s.carModel,
 	}
+}
+
+func (s *AppState) SetCarModel(model string) BridgeTelemetry {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	cleaned := strings.TrimSpace(model)
+	if len(cleaned) > 64 {
+		cleaned = strings.TrimSpace(cleaned[:64])
+	}
+	s.carModel = cleaned
+	return s.recomputeLocked()
+}
+
+func resolveCarIdentity(cfg Config, modelOverride string) (brand, modelName, fullName string) {
+	switch {
+	case cfg.EnableTesla && !cfg.EnableVolvo:
+		brand = "Tesla"
+	case cfg.EnableVolvo:
+		brand = "Volvo"
+	}
+	modelName = strings.TrimSpace(modelOverride)
+	if modelName == "" {
+		switch brand {
+		case "Tesla":
+			modelName = strings.TrimSpace(cfg.TeslaModel)
+		case "Volvo":
+			modelName = strings.TrimSpace(cfg.VolvoModel)
+		default:
+			if m := strings.TrimSpace(cfg.VolvoModel); m != "" {
+				modelName = m
+			} else if m := strings.TrimSpace(cfg.TeslaModel); m != "" {
+				modelName = m
+			}
+		}
+	}
+	switch {
+	case brand != "" && modelName != "":
+		fullName = brand + " " + modelName
+	case brand != "":
+		fullName = brand
+	case modelName != "":
+		fullName = modelName
+	default:
+		fullName = "Car"
+	}
+	return brand, modelName, fullName
 }
 
 func (s *AppState) IsVictronControlEnabled() bool {
@@ -448,9 +501,13 @@ func (s *AppState) recomputeLocked() BridgeTelemetry {
 	volvoEnabled := s.cfg.EnableVolvo && s.modules.Phase2Volvo.Configured
 	shellyEnabled := s.cfg.EnableShelly && s.modules.Phase3Shelly.Configured
 
+	carBrand, carModel, carName := resolveCarIdentity(s.cfg, s.carModel)
 	t := BridgeTelemetry{
 		OperatingState: model.DeviceDiagnosisOperatingStateTypeStandby,
 		OperatingLabel: "Standby (Idle)",
+		CarBrand:       carBrand,
+		CarModel:       carModel,
+		CarName:        carName,
 		PhasePowersW:   map[string]float64{"a": 0, "b": 0, "c": 0},
 		PhaseCurrentsA: map[string]float64{"a": 0, "b": 0, "c": 0},
 		PhaseVoltagesV: map[string]float64{"a": 0, "b": 0, "c": 0},
@@ -671,25 +728,31 @@ func main() {
 
 	state := NewAppState(cfg)
 	sessionStore := NewSessionStore(cfg.DataDir, logger)
-	switch {
-	case cfg.EnableTesla && !cfg.EnableVolvo:
-		label := "Tesla"
-		if len(cfg.TeslaVIN) >= 4 {
-			label = "Tesla · " + cfg.TeslaVIN[len(cfg.TeslaVIN)-4:]
-		}
-		sessionStore.SetVehicleLabel(label)
-	case cfg.EnableVolvo:
-		label := "Volvo"
-		if len(cfg.VolvoVIN) >= 4 {
-			label = "Volvo · " + cfg.VolvoVIN[len(cfg.VolvoVIN)-4:]
-		}
-		sessionStore.SetVehicleLabel(label)
-	}
 	state.SetSessionStore(sessionStore)
 	savedControl := loadControlState(cfg.DataDir)
 	state.ApplyControlState(savedControl)
-	logger.Infof("core", "Loaded control state (victron_control=%v, manual_home_charge=%v)",
-		savedControl.VictronControlEnabled, savedControl.ManualHomeCharge)
+	updateSessionVehicleLabel := func(brand, modelName, fullName string) {
+		switch {
+		case modelName != "":
+			sessionStore.SetVehicleLabel(fullName)
+		case brand == "Tesla":
+			label := "Tesla"
+			if len(cfg.TeslaVIN) >= 4 {
+				label = "Tesla · " + cfg.TeslaVIN[len(cfg.TeslaVIN)-4:]
+			}
+			sessionStore.SetVehicleLabel(label)
+		case brand == "Volvo":
+			label := "Volvo"
+			if len(cfg.VolvoVIN) >= 4 {
+				label = "Volvo · " + cfg.VolvoVIN[len(cfg.VolvoVIN)-4:]
+			}
+			sessionStore.SetVehicleLabel(label)
+		}
+	}
+	initBrand, initModel, initFull := resolveCarIdentity(cfg, savedControl.CarModel)
+	updateSessionVehicleLabel(initBrand, initModel, initFull)
+	logger.Infof("core", "Loaded control state (victron_control=%v, manual_home_charge=%v, car_model=%q)",
+		savedControl.VictronControlEnabled, savedControl.ManualHomeCharge, savedControl.CarModel)
 
 	carController := VolvoReadOnlyController{}
 
@@ -835,6 +898,15 @@ func main() {
 			volvoPoller.TriggerPoll()
 		}
 		logger.Infof("core", "Victron ESS control set to %v", enabled)
+		return t
+	})
+	webServer.SetCarModelHandler(func(modelName string) BridgeTelemetry {
+		t := state.SetCarModel(modelName)
+		if err := saveControlState(cfg.DataDir, state.ControlState()); err != nil {
+			logger.Warnf("core", "Failed to save control state: %v", err)
+		}
+		updateSessionVehicleLabel(t.CarBrand, t.CarModel, t.CarName)
+		logger.Infof("core", "Car model updated to %q (%s)", t.CarModel, t.CarName)
 		return t
 	})
 	bridge.SetLimitCommandHandler(func(limitW, limitA *float64, active bool) {

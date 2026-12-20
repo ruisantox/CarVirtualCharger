@@ -122,6 +122,10 @@ export default function App() {
       return 'volvo';
     }
   });
+  const [carModelInput, setCarModelInput] = useState('');
+  const [carModelBusy, setCarModelBusy] = useState(false);
+  const [carModelFeedback, setCarModelFeedback] = useState(null);
+  const carModelTouchedRef = useRef(false);
   const [activeTab, setActiveTab] = useState(() => {
     if (window.location.hash === '#guide') return 'guide';
     if (window.location.hash === '#sessions') return 'sessions';
@@ -168,6 +172,9 @@ export default function App() {
         if (active) {
           setStatus(data);
           setStatusError('');
+          if (!carModelTouchedRef.current && typeof data?.telemetry?.car_model === 'string') {
+            setCarModelInput(data.telemetry.car_model);
+          }
         }
       } catch (err) {
         if (active) {
@@ -514,6 +521,40 @@ export default function App() {
   const providerApiBase = selectedCarProvider === 'tesla' ? './api/tesla' : './api/volvo';
   const providerDisplayName = selectedCarProvider === 'tesla' ? 'Tesla' : 'Volvo';
 
+  const handleSaveCarModel = async (e) => {
+    if (e && typeof e.preventDefault === 'function') e.preventDefault();
+    setCarModelBusy(true);
+    setCarModelFeedback(null);
+    try {
+      const res = await fetch('./api/car/model', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ model: carModelInput.trim() }),
+      });
+      const payload = await res.json().catch(() => ({}));
+      if (!res.ok) {
+        throw new Error(payload.error || `HTTP ${res.status}`);
+      }
+      if (payload.telemetry) {
+        setStatus((prev) => (prev ? { ...prev, telemetry: payload.telemetry } : prev));
+      }
+      const savedModel = typeof payload.car_model === 'string' ? payload.car_model : carModelInput.trim();
+      setCarModelInput(savedModel);
+      carModelTouchedRef.current = false;
+      setCarModelFeedback({
+        ok: true,
+        text: savedModel ? `Saved vehicle model: ${savedModel}` : 'Cleared custom vehicle model.',
+      });
+    } catch (err) {
+      setCarModelFeedback({
+        ok: false,
+        text: err instanceof Error ? err.message : 'Failed to save vehicle model',
+      });
+    } finally {
+      setCarModelBusy(false);
+    }
+  };
+
   const handleSaveDirectToken = async () => {
     setOauthBusy(true);
     setOauthFeedback(null);
@@ -699,6 +740,12 @@ export default function App() {
         ? 'Connected (Idle)'
         : 'Disconnected';
 
+  const activeBrand = telemetry.car_brand || (selectedCarProvider === 'tesla' ? 'Tesla' : 'Volvo');
+  const activeModel = (telemetry.car_model || '').trim();
+  const carHeroName = activeModel ? `${activeBrand} ${activeModel}` : activeBrand;
+  const carModelPlaceholder =
+    activeBrand === 'Tesla' ? 'e.g. Model 3, Model Y' : 'e.g. V60, XC40, EX30';
+
   const victronControlEnabled = telemetry.victron_control_enabled === true;
   const pendingPeerCount = Array.isArray(eebus.pending_peers) ? eebus.pending_peers.length : 0;
   const isEebusExpanded = eebusOpen !== null ? eebusOpen : eebus.pairing_state !== 'connected' || pendingPeerCount > 0;
@@ -775,6 +822,89 @@ export default function App() {
 
       {activeTab === 'dashboard' ? (
         <>
+          <section className="panel car-hero-bar" aria-label="Car Charger Web">
+            <div className="car-hero-left">
+              <div className="section-label">Car Charger Web</div>
+              <div className="car-hero-title-row">
+                <h2 className="car-hero-title" id="car-hero-name">{carHeroName}</h2>
+                <div className="car-hero-badges">
+                  <span
+                    className={`status-badge ${
+                      telemetry.home_charging_active
+                        ? 'badge-ok'
+                        : telemetry.car_connected
+                          ? 'badge-info'
+                          : 'badge-muted'
+                    }`}
+                  >
+                    <span className="dot" />
+                    <span>{telemetry.car_connected ? 'Plugged' : 'Unplugged'}</span>
+                  </span>
+                  <span
+                    className={`status-badge ${
+                      telemetry.home_charging_active
+                        ? 'badge-ok'
+                        : telemetry.public_charger_ignored
+                          ? 'badge-warn'
+                          : 'badge-muted'
+                    }`}
+                  >
+                    <span className="dot" />
+                    <span>
+                      {telemetry.home_charging_active
+                        ? 'Charging'
+                        : telemetry.public_charger_ignored
+                          ? 'Charging Away'
+                          : 'Standby'}
+                    </span>
+                  </span>
+                  {hasSoc && (
+                    <span className="status-badge badge-info">
+                      <span className="dot" />
+                      <span>{socValue.toFixed(0)}% SoC</span>
+                    </span>
+                  )}
+                  {typeof telemetry.electric_range_km === 'number' && (
+                    <span className="status-badge badge-muted">
+                      <span>{telemetry.electric_range_km} km</span>
+                    </span>
+                  )}
+                </div>
+              </div>
+              <p className="car-hero-meta">
+                {activeModel
+                  ? `Connected via ${activeBrand} API · ${carStatusLabel}`
+                  : `Connected via ${activeBrand} API · Set your vehicle model in Car Account Setup`}
+              </p>
+            </div>
+            <div className="car-hero-actions">
+              {!activeModel && (
+                <button
+                  type="button"
+                  id="set-car-model-link"
+                  className="btn btn-sm"
+                  onClick={() => {
+                    setCarSetupOpen(true);
+                    setTimeout(() => {
+                      document.getElementById('car-model-input')?.focus();
+                    }, 50);
+                  }}
+                >
+                  Set Model
+                </button>
+              )}
+              <button
+                type="button"
+                id="hero-poll-car-button"
+                className="btn btn-sm"
+                onClick={handlePollNow}
+                disabled={pollBusy || !phase2?.enabled}
+              >
+                {pollBusy ? 'Polling…' : 'Poll Car Now'}
+              </button>
+            </div>
+          </section>
+
           <section className="telemetry-grid" aria-label="Live Telemetry">
             <article className="panel metric-card">
               <div className="metric-header">
@@ -842,7 +972,7 @@ export default function App() {
               </div>
               <div className="metric-sub">
                 <span>
-                  Car state (Volvo): {telemetry.charger_connection_status || 'N/A'} /{' '}
+                  {carHeroName}: {telemetry.charger_connection_status || 'N/A'} /{' '}
                   {telemetry.charging_status || 'N/A'}
                 </span>
                 <span>
@@ -887,8 +1017,8 @@ export default function App() {
                   {typeof telemetry.electric_range_km === 'number'
                     ? `Est. range: ${telemetry.electric_range_km} km`
                     : phase2?.enabled
-                      ? 'Awaiting car state'
-                      : 'Car module disabled (Volvo)'}
+                      ? `Awaiting ${carHeroName} state`
+                      : `Car module disabled (${carHeroName})`}
                 </span>
                 {typeof telemetry.target_soc_percent === 'number' && (
                   <span>Target SoC: {telemetry.target_soc_percent}%</span>
@@ -1036,6 +1166,41 @@ export default function App() {
             {isCarSetupExpanded && (
               selectedCarProvider === 'volvo' || selectedCarProvider === 'tesla' ? (
                 <>
+                  <form className="car-model-row" onSubmit={handleSaveCarModel}>
+                    <div className="oauth-field">
+                      <label htmlFor="car-model-input">
+                        {providerDisplayName} Vehicle Model
+                      </label>
+                      <div className="oauth-input-row">
+                        <input
+                          id="car-model-input"
+                          type="text"
+                          className="text-input oauth-input"
+                          maxLength={64}
+                          value={carModelInput}
+                          onChange={(e) => {
+                            carModelTouchedRef.current = true;
+                            setCarModelInput(e.target.value);
+                            if (carModelFeedback) setCarModelFeedback(null);
+                          }}
+                          placeholder={carModelPlaceholder}
+                        />
+                        <button
+                          type="submit"
+                          id="save-car-model-button"
+                          className="btn btn-sm btn-charge-active"
+                          disabled={carModelBusy}
+                        >
+                          {carModelBusy ? 'Saving…' : 'Save Model'}
+                        </button>
+                      </div>
+                      {carModelFeedback && (
+                        <div className={`pair-feedback ${carModelFeedback.ok ? 'pair-feedback-ok' : 'pair-feedback-err'}`}>
+                          {carModelFeedback.text}
+                        </div>
+                      )}
+                    </div>
+                  </form>
                   <p className="charge-control-desc">
                     {selectedCarProvider === 'tesla' ? (
                       <>

@@ -29,6 +29,7 @@ type WebServer struct {
 	victronControlFunc func(enabled bool) BridgeTelemetry
 	sessionsFunc       func() []ChargingSession
 	sessionDeleteFunc  func(id string) bool
+	carModelFunc       func(model string) BridgeTelemetry
 	volvoOAuthStatusFn func() VolvoOAuthStatus
 	volvoOAuthURLFn    func(redirectURI string) (string, string, error)
 	volvoOAuthExchFn   func(ctx context.Context, code, redirectURI, state string) error
@@ -41,6 +42,10 @@ type WebServer struct {
 	teslaTokenSaveFn   func(token string) error
 	teslaTokenClearFn  func() error
 	teslaPollNowFn     func()
+}
+
+func (ws *WebServer) SetCarModelHandler(fn func(model string) BridgeTelemetry) {
+	ws.carModelFunc = fn
 }
 
 func (ws *WebServer) SetTeslaPollNowHandler(fn func()) {
@@ -128,6 +133,7 @@ func NewWebServer(cfg Config, logger *RingLogger, state *AppState) (*WebServer, 
 	mux.HandleFunc("POST /api/eebus/pair", ws.handlePair)
 	mux.HandleFunc("POST /api/charge", ws.handleCharge)
 	mux.HandleFunc("POST /api/control/victron", ws.handleVictronControl)
+	mux.HandleFunc("POST /api/car/model", ws.handleCarModel)
 	mux.HandleFunc("GET /api/sessions", ws.handleSessions)
 	mux.HandleFunc("DELETE /api/sessions/{id}", ws.handleSessionDelete)
 	mux.HandleFunc("GET /api/volvo/oauth/status", ws.handleVolvoOAuthStatus)
@@ -293,6 +299,34 @@ func (ws *WebServer) handleVictronControl(w http.ResponseWriter, r *http.Request
 	writeJSON(w, http.StatusOK, map[string]any{
 		"victron_control_enabled": t.VictronControlEnabled,
 		"telemetry":               t,
+	})
+}
+
+func (ws *WebServer) handleCarModel(w http.ResponseWriter, r *http.Request) {
+	if ws.carModelFunc == nil {
+		writeJSON(w, http.StatusServiceUnavailable, map[string]string{"error": "car model handler unavailable"})
+		return
+	}
+
+	var req struct {
+		Model string `json:"model"`
+	}
+	if err := json.NewDecoder(http.MaxBytesReader(w, r.Body, 1024)).Decode(&req); err != nil {
+		writeJSON(w, http.StatusBadRequest, map[string]string{"error": "invalid JSON body"})
+		return
+	}
+
+	modelName := strings.TrimSpace(req.Model)
+	if len(modelName) > 64 {
+		modelName = strings.TrimSpace(modelName[:64])
+	}
+
+	t := ws.carModelFunc(modelName)
+	writeJSON(w, http.StatusOK, map[string]any{
+		"car_brand": t.CarBrand,
+		"car_model": t.CarModel,
+		"car_name":  t.CarName,
+		"telemetry": t,
 	})
 }
 

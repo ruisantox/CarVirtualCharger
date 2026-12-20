@@ -31,6 +31,7 @@ services:
       # Phase 2 (Optional Volvo Energy API v2)
       ENABLE_VOLVO: ${ENABLE_VOLVO:-false}
       VOLVO_VIN: ${VOLVO_VIN:-}
+      VOLVO_MODEL: ${VOLVO_MODEL:-}
       VOLVO_API_KEY: ${VOLVO_API_KEY:-}
       VOLVO_CLIENT_ID: ${VOLVO_CLIENT_ID:-}
       VOLVO_CLIENT_SECRET: ${VOLVO_CLIENT_SECRET:-}
@@ -41,6 +42,7 @@ services:
       # Car API (Optional Tesla Fleet API)
       ENABLE_TESLA: ${ENABLE_TESLA:-false}
       TESLA_VIN: ${TESLA_VIN:-}
+      TESLA_MODEL: ${TESLA_MODEL:-}
       TESLA_CLIENT_ID: ${TESLA_CLIENT_ID:-}
       TESLA_CLIENT_SECRET: ${TESLA_CLIENT_SECRET:-}
       TESLA_REGION: ${TESLA_REGION:-eu}

@@ -1,5 +1,5 @@
 name: "PowerFlowCharger EEBUS Bridge"
-version: "1.9.1"
+version: "1.9.2"
 slug: "powerflow_charger"
 description: "NotBurros PowerFlow virtual EEBUS EVSE bridge for EEBUS EMS systems and Car Web APIs (Volvo Energy API v2 & Tesla Fleet API)."
 url: "https://github.com/ruisantox/CarVirtualCharger"
@@ -28,6 +28,7 @@ options:
   eebus_auto_accept: true
   enable_volvo: false
   volvo_vin: ""
+  volvo_model: ""
   volvo_api_key: ""
   volvo_client_id: ""
   volvo_client_secret: ""
@@ -36,6 +37,7 @@ options:
   volvo_poll_interval_seconds: 20
   enable_tesla: false
   tesla_vin: ""
+  tesla_model: ""
   tesla_client_id: ""
   tesla_client_secret: ""
   tesla_region: "eu"
@@ -58,6 +60,7 @@ schema:
   eebus_auto_accept: "bool"
   enable_volvo: "bool"
   volvo_vin: "str?"
+  volvo_model: "str?"
   volvo_api_key: "password?"
   volvo_client_id: "str?"
   volvo_client_secret: "password?"
@@ -66,6 +69,7 @@ schema:
   volvo_poll_interval_seconds: "int(10,3600)"
   enable_tesla: "bool"
   tesla_vin: "str?"
+  tesla_model: "str?"
   tesla_client_id: "str?"
   tesla_client_secret: "password?"
   tesla_region: "list(eu|na|ap|cn)"
