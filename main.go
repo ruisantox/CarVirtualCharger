@@ -12,7 +12,7 @@ import (
 	"github.com/enbility/spine-go/model"
 )
 
-const appVersion = "1.9.3"
+const appVersion = "1.9.4"
 
 type ServiceMeta struct {
 	Name          string    `json:"name"`
@@ -444,6 +444,9 @@ func copyFloatMap(src map[string]float64) map[string]float64 {
 	return dst
 }
 
+// staleCarDataAfter is how long car API data stays trusted after the last successful poll.
+const staleCarDataAfter = 10 * time.Minute
+
 func (s *AppState) recomputeLocked() BridgeTelemetry {
 	volvoEnabled := s.cfg.EnableVolvo && s.modules.Phase2Volvo.Configured
 	shellyEnabled := s.cfg.EnableShelly && s.modules.Phase3Shelly.Configured
@@ -496,8 +499,12 @@ func (s *AppState) recomputeLocked() BridgeTelemetry {
 		t.LastShellyError = s.shellyState.LastError
 	}
 
-	volvoPlugged := volvoEnabled && s.volvoState.Available && s.volvoState.ChargerConnectionStatus == "CONNECTED"
-	volvoCharging := volvoEnabled && s.volvoState.Available && s.volvoState.ChargingStatus == "CHARGING"
+	volvoUsable := s.volvoState.Available
+	if volvoUsable && s.volvoState.LastSuccessAt != nil && time.Since(*s.volvoState.LastSuccessAt) > staleCarDataAfter {
+		volvoUsable = false // car API has been failing too long; do not trust old values
+	}
+	volvoPlugged := volvoEnabled && volvoUsable && s.volvoState.ChargerConnectionStatus == "CONNECTED"
+	volvoCharging := volvoEnabled && volvoUsable && s.volvoState.ChargingStatus == "CHARGING"
 	shellyActivePower := shellyEnabled && s.shellyState.Available && s.shellyState.PowerW > s.cfg.ShellyActiveThreshold
 
 	switch {
@@ -529,7 +536,7 @@ func (s *AppState) recomputeLocked() BridgeTelemetry {
 		if s.manualHomeCharge {
 			t.CarConnected = true
 			t.PublicChargerIgnored = false
-			if !s.volvoState.Available {
+			if !volvoUsable {
 				// No fresh Car API state yet: trust the user's manual Charge toggle
 				t.HomeChargingActive = true
 				t.CarCharging = true

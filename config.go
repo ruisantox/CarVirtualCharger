@@ -338,6 +338,9 @@ func (c Config) Validate() error {
 	if c.EEBUSPort < 1 || c.EEBUSPort > 65535 {
 		return fmt.Errorf("EEBUS_PORT must be between 1 and 65535, got %d", c.EEBUSPort)
 	}
+	if c.EEBUSMinPowerW < 0 || c.EEBUSMaxPowerW <= 0 || c.EEBUSMinPowerW > c.EEBUSMaxPowerW {
+		return fmt.Errorf("EEBUS power limits invalid: min=%.0f max=%.0f (need 0 <= min <= max, max > 0)", c.EEBUSMinPowerW, c.EEBUSMaxPowerW)
+	}
 	if c.EEBUSPort == c.WebPort {
 		return fmt.Errorf("EEBUS_PORT and WEB_PORT cannot be identical (%d)", c.EEBUSPort)
 	}

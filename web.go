@@ -1,6 +1,7 @@
 package main
 
 import (
+	"mime"
 	"context"
 	"embed"
 	"encoding/json"
@@ -183,6 +184,16 @@ func (ws *WebServer) securityMiddleware(next http.Handler) http.Handler {
 			}
 		}
 
+		// Block cross-site "simple" requests (text/plain forms) from hitting JSON APIs.
+		if strings.HasPrefix(r.URL.Path, "/api/") && r.ContentLength != 0 &&
+			(r.Method == http.MethodPost || r.Method == http.MethodPut || r.Method == http.MethodPatch) {
+			mt, _, _ := mime.ParseMediaType(r.Header.Get("Content-Type"))
+			if mt != "application/json" {
+				writeJSON(w, http.StatusUnsupportedMediaType, map[string]string{"error": "Content-Type must be application/json"})
+				return
+			}
+		}
+
 		next.ServeHTTP(w, r)
 	})
 }
@@ -261,14 +272,19 @@ func (ws *WebServer) handleCharge(w http.ResponseWriter, r *http.Request) {
 	}
 
 	var req struct {
-		Active bool `json:"active"`
+		Active *bool `json:"active"`
 	}
 	if err := json.NewDecoder(http.MaxBytesReader(w, r.Body, 1024)).Decode(&req); err != nil {
 		writeJSON(w, http.StatusBadRequest, map[string]string{"error": "invalid JSON body"})
 		return
 	}
 
-	t := ws.chargeFunc(req.Active)
+	if req.Active == nil {
+		writeJSON(w, http.StatusBadRequest, map[string]string{"error": "missing field: active"})
+		return
+	}
+
+	t := ws.chargeFunc(*req.Active)
 	writeJSON(w, http.StatusOK, map[string]any{
 		"manual_home_charge": t.ManualHomeCharge,
 		"telemetry":          t,
@@ -282,14 +298,19 @@ func (ws *WebServer) handleVictronControl(w http.ResponseWriter, r *http.Request
 	}
 
 	var req struct {
-		Enabled bool `json:"enabled"`
+		Enabled *bool `json:"enabled"`
 	}
 	if err := json.NewDecoder(http.MaxBytesReader(w, r.Body, 1024)).Decode(&req); err != nil {
 		writeJSON(w, http.StatusBadRequest, map[string]string{"error": "invalid JSON body"})
 		return
 	}
 
-	t := ws.victronControlFunc(req.Enabled)
+	if req.Enabled == nil {
+		writeJSON(w, http.StatusBadRequest, map[string]string{"error": "missing field: enabled"})
+		return
+	}
+
+	t := ws.victronControlFunc(*req.Enabled)
 	writeJSON(w, http.StatusOK, map[string]any{
 		"victron_control_enabled": t.VictronControlEnabled,
 		"telemetry":               t,

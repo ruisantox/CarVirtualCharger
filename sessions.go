@@ -83,7 +83,19 @@ func (s *SessionStore) load() {
 		if s.logger != nil {
 			s.logger.Warnf("core", "Could not parse %s: %v", s.path, err)
 		}
+		backup := fmt.Sprintf("%s.corrupt-%d", s.path, time.Now().Unix())
+		if werr := os.WriteFile(backup, raw, 0o600); werr != nil && s.logger != nil {
+			s.logger.Warnf("core", "Could not back up corrupt sessions file: %v", werr)
+		}
 		return
+	}
+	// Sessions left active by a previous process cannot be continued reliably.
+	for i := range loaded {
+		if loaded[i].Active {
+			loaded[i].Active = false
+			ended := loaded[i].StartedAt.Add(time.Duration(loaded[i].DurationSeconds) * time.Second)
+			loaded[i].EndedAt = &ended
+		}
 	}
 	// Backfill legacy sessions created before home/away tracking existed.
 	for i := range loaded {
@@ -294,8 +306,10 @@ func (s *SessionStore) Update(t BridgeTelemetry, now time.Time) (string, int64, 
 				}
 				sess.EndRangeKm = &v
 			}
-			if isHome && t.SessionEnergyWh > sess.EnergyWh {
-				sess.EnergyWh = t.SessionEnergyWh
+			if isHome && t.SessionEnergyWh > 0 {
+				if t.SessionEnergyWh > sess.EnergyWh {
+					sess.EnergyWh = t.SessionEnergyWh
+				}
 			} else if !s.lastSampleAt.IsZero() && now.After(s.lastSampleAt) && powerW > 0 {
 				dtHours := now.Sub(s.lastSampleAt).Hours()
 				if dtHours > 0 && dtHours < 1 {

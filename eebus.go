@@ -102,11 +102,40 @@ func writeFileAtomic(path string, data []byte, perm os.FileMode) error {
 	if err := os.MkdirAll(dir, 0o755); err != nil {
 		return err
 	}
-	tmpPath := path + ".tmp"
-	if err := os.WriteFile(tmpPath, data, perm); err != nil {
+	// Unique temp file per call: concurrent writers (e.g. two Web UI toggles at the
+	// same time) must never share one fixed ".tmp" path and corrupt each other.
+	tmp, err := os.CreateTemp(dir, filepath.Base(path)+".*.tmp")
+	if err != nil {
 		return err
 	}
-	return os.Rename(tmpPath, path)
+	tmpPath := tmp.Name()
+	cleanup := func() { _ = os.Remove(tmpPath) }
+	if _, err := tmp.Write(data); err != nil {
+		_ = tmp.Close()
+		cleanup()
+		return err
+	}
+	if err := tmp.Chmod(perm); err != nil {
+		_ = tmp.Close()
+		cleanup()
+		return err
+	}
+	// fsync so a power loss right after rename cannot leave an empty file
+	// (which would e.g. silently reset sessions or lose rotated OAuth tokens).
+	if err := tmp.Sync(); err != nil {
+		_ = tmp.Close()
+		cleanup()
+		return err
+	}
+	if err := tmp.Close(); err != nil {
+		cleanup()
+		return err
+	}
+	if err := os.Rename(tmpPath, path); err != nil {
+		cleanup()
+		return err
+	}
+	return nil
 }
 
 func loadOrCreateEEBUSCertificate(
@@ -361,6 +390,12 @@ func (b *EEBUSBridge) PairRemoteService(ski, name string) error {
 	normalized := strings.ToLower(strings.ReplaceAll(strings.TrimSpace(ski), " ", ""))
 	if normalized == "" {
 		return errors.New("SKI is required")
+	}
+	if !isValidSKI(normalized) {
+		return errors.New("SKI must be 40 hexadecimal characters (spaces allowed)")
+	}
+	if normalized == strings.ToLower(b.ski) {
+		return errors.New("cannot pair with this device's own SKI")
 	}
 	if b.svc == nil {
 		return errors.New("EEBUS service is not initialized")
@@ -1170,4 +1205,17 @@ func connectionStateName(state shipapi.ConnectionState) string {
 	default:
 		return fmt.Sprintf("State(%d)", state)
 	}
+}
+
+// isValidSKI reports whether s is a 40-character hexadecimal SKI.
+func isValidSKI(s string) bool {
+	if len(s) != 40 {
+		return false
+	}
+	for _, c := range s {
+		if !((c >= '0' && c <= '9') || (c >= 'a' && c <= 'f') || (c >= 'A' && c <= 'F')) {
+			return false
+		}
+	}
+	return true
 }
