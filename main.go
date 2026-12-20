@@ -12,7 +12,7 @@ import (
 	"github.com/enbility/spine-go/model"
 )
 
-const appVersion = "1.6.3"
+const appVersion = "1.7.0"
 
 type ServiceMeta struct {
 	Name          string    `json:"name"`
@@ -50,6 +50,7 @@ type EEBUSStatus struct {
 	PairingLabel       string              `json:"pairing_label"`
 	UseCases           []string            `json:"use_cases"`
 	ConnectedPeers     []PeerInfo          `json:"connected_peers"`
+	PendingPeers       []PeerInfo          `json:"pending_peers"`
 	DiscoveredServices []DiscoveredService `json:"discovered_services"`
 }
 
@@ -219,11 +220,16 @@ func (s *AppState) SetEEBUSIdentity(ski, shipID, mdnsServiceName string) {
 }
 
 func (s *AppState) SetEEBUSPeers(pairingState, pairingLabel string, peers []PeerInfo) {
+	s.SetEEBUSPeersWithPending(pairingState, pairingLabel, peers, nil)
+}
+
+func (s *AppState) SetEEBUSPeersWithPending(pairingState, pairingLabel string, peers, pending []PeerInfo) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	s.eebus.PairingState = pairingState
 	s.eebus.PairingLabel = pairingLabel
 	s.eebus.ConnectedPeers = peers
+	s.eebus.PendingPeers = pending
 }
 
 func (s *AppState) SetDiscoveredServices(services []DiscoveredService) {
@@ -358,6 +364,9 @@ func (s *AppState) Snapshot() StatusSnapshot {
 	peers := make([]PeerInfo, len(s.eebus.ConnectedPeers))
 	copy(peers, s.eebus.ConnectedPeers)
 
+	pending := make([]PeerInfo, len(s.eebus.PendingPeers))
+	copy(pending, s.eebus.PendingPeers)
+
 	services := make([]DiscoveredService, len(s.eebus.DiscoveredServices))
 	copy(services, s.eebus.DiscoveredServices)
 
@@ -366,6 +375,7 @@ func (s *AppState) Snapshot() StatusSnapshot {
 
 	eebusCopy := s.eebus
 	eebusCopy.ConnectedPeers = peers
+	eebusCopy.PendingPeers = pending
 	eebusCopy.DiscoveredServices = services
 	eebusCopy.UseCases = useCases
 

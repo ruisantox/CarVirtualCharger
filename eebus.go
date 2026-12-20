@@ -62,6 +62,7 @@ type EEBUSBridge struct {
 
 	mu            sync.Mutex
 	trustedPeers  map[string]shipapi.ServiceIdentity
+	pendingPeers  map[string]shipapi.ServiceIdentity
 	connectedSKIs map[string]bool
 	peersFile     string
 
@@ -297,6 +298,7 @@ func NewEEBUSBridge(cfg Config, logger *RingLogger, state *AppState) (*EEBUSBrid
 		shipID:          eebusCfg.Identifier(),
 		mdnsServiceName: eebusCfg.MdnsServiceName(),
 		trustedPeers:    trustedPeers,
+		pendingPeers:    make(map[string]shipapi.ServiceIdentity),
 		connectedSKIs:   make(map[string]bool),
 		peersFile:       peersFile,
 		evPowerIDs:      make(map[model.ElectricalConnectionPhaseNameType]*model.MeasurementIdType),
@@ -368,11 +370,13 @@ func (b *EEBUSBridge) PairRemoteService(ski, name string) error {
 	// a different SHIP accessMethods id (e.g. "VE-GX-..."), which would fail
 	// ship-go's strict SHIP ID check. Clear any stale cached entry first.
 	b.mu.Lock()
+	delete(b.pendingPeers, normalized)
 	existing, hadCached := b.trustedPeers[normalized]
 	if hadCached {
 		delete(b.trustedPeers, normalized)
 		_ = saveTrustedPeers(b.peersFile, b.trustedPeers)
 	}
+	b.syncPeerStateLocked()
 	b.mu.Unlock()
 
 	if hadCached {
@@ -1026,8 +1030,16 @@ func (b *EEBUSBridge) ServicePairingDetailUpdate(identity shipapi.ServiceIdentit
 	}
 
 	b.mu.Lock()
+	ski := strings.ToLower(identity.SKI)
+	if !b.cfg.EEBUSAutoAccept && detail.State() == shipapi.ConnectionStateReceivedPairingRequest {
+		if _, alreadyTrusted := b.trustedPeers[ski]; !alreadyTrusted {
+			b.pendingPeers[ski] = identity
+			b.logger.Infof("eebus", "Pending SHIP pairing request from %s — click Trust / Approve in Web UI", identity.String())
+		}
+	}
 	if detail.State() == shipapi.ConnectionStateTrusted || detail.State() == shipapi.ConnectionStateCompleted {
-		b.trustedPeers[strings.ToLower(identity.SKI)] = identity
+		delete(b.pendingPeers, ski)
+		b.trustedPeers[ski] = identity
 		_ = saveTrustedPeers(b.peersFile, b.trustedPeers)
 	}
 	b.syncPeerStateLocked()
@@ -1035,8 +1047,26 @@ func (b *EEBUSBridge) ServicePairingDetailUpdate(identity shipapi.ServiceIdentit
 }
 
 func (b *EEBUSBridge) AllowWaitingForTrust(identity shipapi.ServiceIdentity) bool {
-	b.logger.Infof("eebus", "AllowWaitingForTrust invoked for %s -> returning true", identity.String())
-	return true
+	if b.cfg.EEBUSAutoAccept {
+		b.logger.Infof("eebus", "AllowWaitingForTrust invoked for %s -> returning true (auto-accept enabled)", identity.String())
+		return true
+	}
+
+	ski := strings.ToLower(identity.SKI)
+	b.mu.Lock()
+	_, trusted := b.trustedPeers[ski]
+	if !trusted {
+		b.pendingPeers[ski] = identity
+	}
+	b.syncPeerStateLocked()
+	b.mu.Unlock()
+
+	if trusted {
+		b.logger.Infof("eebus", "AllowWaitingForTrust invoked for %s -> returning true (already trusted)", identity.String())
+		return true
+	}
+	b.logger.Infof("eebus", "AllowWaitingForTrust invoked for %s -> returning false (approve in Web UI)", identity.String())
+	return false
 }
 
 func (b *EEBUSBridge) ServiceAutoTrusted(svc eebusapi.ServiceInterface, identity shipapi.ServiceIdentity) {
@@ -1085,6 +1115,23 @@ func (b *EEBUSBridge) syncPeerStateLocked() {
 		return peers[i].SKI < peers[j].SKI
 	})
 
+	pending := make([]PeerInfo, 0, len(b.pendingPeers))
+	for ski, id := range b.pendingPeers {
+		if _, trusted := b.trustedPeers[ski]; trusted {
+			continue
+		}
+		pending = append(pending, PeerInfo{
+			SKI:       id.SKI,
+			ShipID:    id.ShipID,
+			State:     "Pending Approval",
+			Connected: false,
+			Trusted:   false,
+		})
+	}
+	sort.Slice(pending, func(i, j int) bool {
+		return pending[i].SKI < pending[j].SKI
+	})
+
 	pairingState := "waiting"
 	pairingLabel := "Waiting for Pairing"
 	if anyConnected {
@@ -1095,7 +1142,7 @@ func (b *EEBUSBridge) syncPeerStateLocked() {
 		pairingLabel = "Paired (Disconnected)"
 	}
 
-	b.state.SetEEBUSPeers(pairingState, pairingLabel, peers)
+	b.state.SetEEBUSPeersWithPending(pairingState, pairingLabel, peers, pending)
 }
 
 func connectionStateName(state shipapi.ConnectionState) string {

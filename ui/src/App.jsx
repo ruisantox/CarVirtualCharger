@@ -683,6 +683,37 @@ export default function App() {
               </div>
             )}
 
+            {Array.isArray(eebus.pending_peers) && eebus.pending_peers.length > 0 && (
+              <div className="discovered-section" aria-label="Pending Trust Requests">
+                <div className="section-label">Pending Trust Requests (Manual Approval)</div>
+                <div className="discovered-list">
+                  {eebus.pending_peers.map((peer) => {
+                    const skiKey = String(peer.ski || '').toLowerCase();
+                    const isBusy = pairingBusySki === skiKey;
+                    return (
+                      <div className="discovered-row pending-row" key={peer.ski}>
+                        <div className="discovered-info">
+                          <div className="discovered-name">
+                            <strong>{peer.ship_id || 'Incoming EEBUS Device'}</strong>
+                            <span className="discovered-meta">Waiting for approval</span>
+                          </div>
+                          <code className="discovered-ski">{peer.ski}</code>
+                        </div>
+                        <button
+                          type="button"
+                          className="btn btn-sm btn-charge-active"
+                          onClick={() => handlePairService({ ski: peer.ski, name: peer.ship_id || '' })}
+                          disabled={!peer.ski || isBusy}
+                        >
+                          {isBusy ? 'Approving…' : 'Trust / Approve'}
+                        </button>
+                      </div>
+                    );
+                  })}
+                </div>
+              </div>
+            )}
+
             {Array.isArray(eebus.discovered_services) && eebus.discovered_services.length > 0 && (
               <div className="discovered-section" aria-label="Discovered EEBUS Devices">
                 <div className="section-label">Discovered EEBUS Devices (mDNS)</div>

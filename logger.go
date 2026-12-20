@@ -11,7 +11,10 @@ import (
 	"github.com/enbility/ship-go/logging"
 )
 
-const MaxLogBufferSize = 200
+const (
+	MaxLogBufferSize  = 200
+	MaxSSESubscribers = 16
+)
 
 type LogLevel int
 
@@ -207,9 +210,12 @@ func (l *RingLogger) Recent(limit int, levelFilter, moduleFilter string) []LogEn
 }
 
 func (l *RingLogger) Subscribe() (<-chan LogEntry, func()) {
-	ch := make(chan LogEntry, 64)
-
 	l.mu.Lock()
+	if len(l.subscribers) >= MaxSSESubscribers {
+		l.mu.Unlock()
+		return nil, func() {}
+	}
+	ch := make(chan LogEntry, 64)
 	l.nextSubID++
 	subID := l.nextSubID
 	l.subscribers[subID] = ch

@@ -9,6 +9,7 @@ import (
 	"io/fs"
 	"net"
 	"net/http"
+	"os"
 	"strconv"
 	"strings"
 	"time"
@@ -99,13 +100,45 @@ func NewWebServer(cfg Config, logger *RingLogger, state *AppState) (*WebServer, 
 
 	ws.server = &http.Server{
 		Addr:              fmt.Sprintf("0.0.0.0:%d", cfg.WebPort),
-		Handler:           mux,
+		Handler:           ws.securityMiddleware(mux),
 		ReadHeaderTimeout: 10 * time.Second,
 		WriteTimeout:      0, // Required so SSE streams stay open indefinitely
 		IdleTimeout:       120 * time.Second,
 	}
 
 	return ws, nil
+}
+
+// securityMiddleware sets safe HTTP headers (preserving HAOS Ingress iframe
+// support) and restricts access to loopback + HAOS Ingress proxy (172.30.32.2)
+// when running inside Home Assistant OS Supervisor.
+func (ws *WebServer) securityMiddleware(next http.Handler) http.Handler {
+	inHAOS := strings.TrimSpace(os.Getenv("SUPERVISOR_TOKEN")) != ""
+	allowLAN := strings.EqualFold(strings.TrimSpace(os.Getenv("WEB_ALLOW_LAN")), "true")
+	restrictToIngress := inHAOS && !allowLAN
+
+	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set("X-Content-Type-Options", "nosniff")
+		w.Header().Set("Referrer-Policy", "no-referrer")
+
+		if restrictToIngress && r.URL.Path != "/api/health" {
+			host, _, err := net.SplitHostPort(r.RemoteAddr)
+			if err != nil {
+				host = r.RemoteAddr
+			}
+			ip := net.ParseIP(host)
+			allowed := ip != nil && (ip.IsLoopback() || ip.String() == "172.30.32.2")
+			if !allowed {
+				ws.logger.Warnf("web", "Blocked direct LAN request from %s to %s (use Home Assistant Ingress)", host, r.URL.Path)
+				writeJSON(w, http.StatusForbidden, map[string]string{
+					"error": "Direct LAN access disabled under Home Assistant OS; open via Ingress",
+				})
+				return
+			}
+		}
+
+		next.ServeHTTP(w, r)
+	})
 }
 
 func (ws *WebServer) Start() error {
@@ -358,6 +391,10 @@ func (ws *WebServer) handleLogsStream(w http.ResponseWriter, r *http.Request) {
 	w.Header().Set("X-Accel-Buffering", "no")
 
 	ch, cancel := ws.logger.Subscribe()
+	if ch == nil {
+		http.Error(w, "too many live log subscribers", http.StatusServiceUnavailable)
+		return
+	}
 	defer cancel()
 
 	var lastID uint64

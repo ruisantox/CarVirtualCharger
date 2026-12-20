@@ -335,21 +335,21 @@ func (p *VolvoPoller) ExchangeOAuthCode(ctx context.Context, rawInput, redirectU
 		}
 	}
 
-	// Validate CSRF state & recover PKCE verifier when present
-	var codeVerifier string
-	if state != "" {
-		now := time.Now().UTC()
-		p.mu.Lock()
-		entry, ok := p.pendingStates[state]
-		if ok {
-			delete(p.pendingStates, state)
-		}
-		p.mu.Unlock()
-		if !ok || now.After(entry.expiresAt) {
-			return errors.New("invalid or expired OAuth2 state; generate a fresh login link and try again")
-		}
-		codeVerifier = entry.verifier
+	// Strictly validate CSRF state and recover PKCE verifier
+	if state == "" {
+		return errors.New("missing OAuth2 state; generate a fresh login link and paste the full callback URL")
 	}
+	now := time.Now().UTC()
+	p.mu.Lock()
+	entry, ok := p.pendingStates[state]
+	if ok {
+		delete(p.pendingStates, state)
+	}
+	p.mu.Unlock()
+	if !ok || now.After(entry.expiresAt) {
+		return errors.New("invalid or expired OAuth2 state; generate a fresh login link and try again")
+	}
+	codeVerifier := entry.verifier
 
 	form := url.Values{}
 	form.Set("grant_type", "authorization_code")
@@ -394,7 +394,7 @@ func (p *VolvoPoller) ExchangeOAuthCode(ctx context.Context, rawInput, redirectU
 		return errors.New("token exchange response missing access_token")
 	}
 
-	now := time.Now().UTC()
+	now = time.Now().UTC()
 	p.mu.Lock()
 	p.tokens.AccessToken = tokenResp.AccessToken
 	if tokenResp.RefreshToken != "" {

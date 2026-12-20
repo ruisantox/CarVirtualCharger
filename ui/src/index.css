@@ -633,6 +633,11 @@ body {
   text-decoration: underline;
 }
 
+.pending-row {
+  border-color: rgba(245, 158, 11, 0.45);
+  background: rgba(245, 158, 11, 0.08);
+}
+
 /* Telemetry Grid */
 .telemetry-grid {
   display: grid;

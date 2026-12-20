@@ -113,7 +113,22 @@ func TestEEBUSBridgeSetupAndTelemetry(t *testing.T) {
 		t.Fatalf("expected MDNSServiceName PowerFlowCharger, got %q", bridge.MDNSServiceName())
 	}
 	if !bridge.AllowWaitingForTrust(shipapi.NewServiceIdentity(bridge.SKI(), "", "remote-gx")) {
-		t.Fatalf("expected AllowWaitingForTrust to return true")
+		t.Fatalf("expected AllowWaitingForTrust to return true when auto-accept is enabled")
+	}
+
+	// With auto-accept disabled, unknown peers must wait for UI approval.
+	manualCfg := testBaseConfig(t)
+	manualCfg.EEBUSAutoAccept = false
+	manualState := NewAppState(manualCfg)
+	manualBridge, err := NewEEBUSBridge(manualCfg, logger, manualState)
+	if err != nil {
+		t.Fatalf("NewEEBUSBridge (manual) failed: %v", err)
+	}
+	if manualBridge.AllowWaitingForTrust(shipapi.NewServiceIdentity("aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa", "", "untrusted-peer")) {
+		t.Fatalf("expected AllowWaitingForTrust to return false when auto-accept is disabled")
+	}
+	if len(manualState.Snapshot().EEBUS.PendingPeers) != 1 {
+		t.Fatalf("expected 1 pending peer awaiting approval, got %+v", manualState.Snapshot().EEBUS.PendingPeers)
 	}
 
 	localDev := bridge.svc.LocalDevice()
@@ -837,6 +852,11 @@ func TestVolvoAdaptivePollingAndOAuthHelper(t *testing.T) {
 	st := poller.OAuthStatus()
 	if !st.Configured || !st.HasRefreshToken || !st.HasAccessToken {
 		t.Fatalf("expected configured OAuth status after exchange, got %+v", st)
+	}
+
+	// Empty CSRF state must be rejected.
+	if err := poller.ExchangeOAuthCode(context.Background(), "auth-code-no-state", "http://localhost:8099/callback", ""); err == nil {
+		t.Fatalf("expected ExchangeOAuthCode to reject missing OAuth2 state")
 	}
 
 	// Direct test-token flow (strips optional Bearer prefix and works without client creds)
