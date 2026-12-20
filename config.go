@@ -14,7 +14,11 @@ const (
 	defaultDataDir            = "/data"
 	defaultWebPort            = 8099
 	defaultEEBUSPort          = 4712
-	defaultEEBUSDeviceName    = "CarVirtualCharger"
+	defaultEEBUSDeviceName    = "PowerFlowCharger"
+	defaultEEBUSVendorCode    = "NotBurros"
+	defaultEEBUSBrand         = "PowerFlow"
+	defaultEEBUSModel         = "DataEVChargerV1"
+	defaultEEBUSSerial        = "PFC-000001"
 	defaultVolvoTokenURL      = "https://auth.volvocars.com/realms/volvocars/protocol/openid-connect/token"
 	defaultVolvoAPIBaseURL    = "https://api.volvocars.com/energy/v2"
 	defaultVolvoPollSeconds   = 60
@@ -244,10 +248,10 @@ func LoadConfig() (Config, error) {
 		WebPort:               webPort,
 		EEBUSPort:             eebusPort,
 		EEBUSDeviceName:       eebusDeviceName,
-		EEBUSVendorCode:       src.getString("EEBUS_VENDOR_CODE", "CarVirtualCharger"),
-		EEBUSBrand:            src.getString("EEBUS_BRAND", "VirtualEVSE"),
-		EEBUSModel:            src.getString("EEBUS_MODEL", eebusDeviceName),
-		EEBUSSerial:           src.getString("EEBUS_SERIAL", "CVC-000001"),
+		EEBUSVendorCode:       src.getString("EEBUS_VENDOR_CODE", defaultEEBUSVendorCode),
+		EEBUSBrand:            src.getString("EEBUS_BRAND", defaultEEBUSBrand),
+		EEBUSModel:            src.getString("EEBUS_MODEL", defaultEEBUSModel),
+		EEBUSSerial:           src.getString("EEBUS_SERIAL", defaultEEBUSSerial),
 		EEBUSCountry:          src.getString("EEBUS_COUNTRY", "NL"),
 		EEBUSInterfaces:       ifaces,
 		EEBUSAutoAccept:       eebusAutoAccept,

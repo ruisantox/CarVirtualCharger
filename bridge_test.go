@@ -44,11 +44,11 @@ func testBaseConfig(t *testing.T) Config {
 		LogLevel:              LevelDebug,
 		WebPort:               webPort,
 		EEBUSPort:             eebusPort,
-		EEBUSDeviceName:       "CarVirtualCharger",
-		EEBUSVendorCode:       "CarVirtualCharger",
-		EEBUSBrand:            "VirtualEVSE",
-		EEBUSModel:            "CarVirtualCharger",
-		EEBUSSerial:           "CVC-TEST-01",
+		EEBUSDeviceName:       "PowerFlowCharger",
+		EEBUSVendorCode:       "NotBurros",
+		EEBUSBrand:            "PowerFlow",
+		EEBUSModel:            "DataEVChargerV1",
+		EEBUSSerial:           "PFC-TEST-01",
 		EEBUSCountry:          "NL",
 		EEBUSAutoAccept:       true,
 		EEBUSMDNSProvider:     "zeroconf",
@@ -67,7 +67,7 @@ func TestEEBUSCertificatePersistence(t *testing.T) {
 	logger := NewRingLogger(LevelInfo)
 	logger.SetOutput(io.Discard)
 
-	cert1, ski1, err := loadOrCreateEEBUSCertificate(dir, "CarVirtualCharger", "VirtualEVSE", "NL", "Test-01", logger)
+	cert1, ski1, err := loadOrCreateEEBUSCertificate(dir, "PowerFlowCharger", "PowerFlow", "NL", "Test-01", logger)
 	if err != nil {
 		t.Fatalf("initial cert generation failed: %v", err)
 	}
@@ -86,7 +86,7 @@ func TestEEBUSCertificatePersistence(t *testing.T) {
 		t.Fatalf("expected key file perm 0600, got %o", keyInfo.Mode().Perm())
 	}
 
-	_, ski2, err := loadOrCreateEEBUSCertificate(dir, "CarVirtualCharger", "VirtualEVSE", "NL", "Test-01", logger)
+	_, ski2, err := loadOrCreateEEBUSCertificate(dir, "PowerFlowCharger", "PowerFlow", "NL", "Test-01", logger)
 	if err != nil {
 		t.Fatalf("reload persisted cert failed: %v", err)
 	}
@@ -109,8 +109,8 @@ func TestEEBUSBridgeSetupAndTelemetry(t *testing.T) {
 	if len(bridge.SKI()) != 40 {
 		t.Fatalf("invalid bridge SKI: %q", bridge.SKI())
 	}
-	if bridge.MDNSServiceName() != "CarVirtualCharger" {
-		t.Fatalf("expected MDNSServiceName CarVirtualCharger, got %q", bridge.MDNSServiceName())
+	if bridge.MDNSServiceName() != "PowerFlowCharger" {
+		t.Fatalf("expected MDNSServiceName PowerFlowCharger, got %q", bridge.MDNSServiceName())
 	}
 	if !bridge.AllowWaitingForTrust(shipapi.NewServiceIdentity(bridge.SKI(), "", "remote-gx")) {
 		t.Fatalf("expected AllowWaitingForTrust to return true")
@@ -126,7 +126,7 @@ func TestEEBUSBridgeSetupAndTelemetry(t *testing.T) {
 		t.Fatalf("expected DeviceClassification server feature on EVSE")
 	}
 	dcData, ok := dcFeature.DataCopy(model.FunctionTypeDeviceClassificationManufacturerData).(*model.DeviceClassificationManufacturerDataType)
-	if !ok || dcData == nil || dcData.DeviceName == nil || string(*dcData.DeviceName) != "CarVirtualCharger" {
+	if !ok || dcData == nil || dcData.DeviceName == nil || string(*dcData.DeviceName) != "PowerFlowCharger" {
 		t.Fatalf("unexpected EVSE DeviceClassification DeviceName: %+v", dcData)
 	}
 	if !evseEntity.HasUseCaseSupport(model.UseCaseFilterType{
@@ -488,7 +488,7 @@ func TestWebServerEndpointsAndSSE(t *testing.T) {
 	logger.Infof("core", "initial test log line")
 
 	state := NewAppState(cfg)
-	state.SetEEBUSIdentity("0123456789abcdef0123456789abcdef01234567", "VirtualEVSE-CarVirtualCharger-CVC-TEST-01", "CarVirtualCharger")
+	state.SetEEBUSIdentity("0123456789abcdef0123456789abcdef01234567", "PowerFlow-DataEVChargerV1-PFC-TEST-01", "PowerFlowCharger")
 	state.SetPhase1Status("running", "EEBUS active")
 
 	ws, err := NewWebServer(cfg, logger, state)
@@ -530,10 +530,10 @@ func TestWebServerEndpointsAndSSE(t *testing.T) {
 	if snap.EEBUS.SKI != "0123456789abcdef0123456789abcdef01234567" {
 		t.Fatalf("unexpected SKI in /api/status: %q", snap.EEBUS.SKI)
 	}
-	if snap.EEBUS.DeviceName != "CarVirtualCharger" ||
-		snap.EEBUS.MDNSServiceName != "CarVirtualCharger" ||
-		snap.EEBUS.Brand != "VirtualEVSE" ||
-		snap.EEBUS.Model != "CarVirtualCharger" ||
+	if snap.EEBUS.DeviceName != "PowerFlowCharger" ||
+		snap.EEBUS.MDNSServiceName != "PowerFlowCharger" ||
+		snap.EEBUS.Brand != "PowerFlow" ||
+		snap.EEBUS.Model != "DataEVChargerV1" ||
 		snap.EEBUS.DeviceType != "ChargingStation" {
 		t.Fatalf("unexpected EEBUS identity in /api/status: %+v", snap.EEBUS)
 	}
@@ -589,7 +589,7 @@ func TestWebServerEndpointsAndSSE(t *testing.T) {
 	}
 	htmlBytes, _ := io.ReadAll(resp.Body)
 	_ = resp.Body.Close()
-	if resp.StatusCode != http.StatusOK || !strings.Contains(string(htmlBytes), "CarVirtualCharger") {
+	if resp.StatusCode != http.StatusOK || !strings.Contains(string(htmlBytes), "PowerFlowCharger") {
 		t.Fatalf("unexpected embedded UI response: status=%d body=%s", resp.StatusCode, string(htmlBytes))
 	}
 }

@@ -282,7 +282,7 @@ func (s *AppState) Snapshot() StatusSnapshot {
 
 	return StatusSnapshot{
 		Service: ServiceMeta{
-			Name:          "CarVirtualCharger",
+			Name:          "PowerFlowCharger",
 			Version:       appVersion,
 			StartedAt:     s.startedAt,
 			UptimeSeconds: int64(time.Since(s.startedAt).Seconds()),
@@ -448,7 +448,7 @@ func main() {
 	}
 
 	logger := NewRingLogger(cfg.LogLevel)
-	logger.Infof("core", "Starting CarVirtualCharger v%s (DATA_DIR=%s)", appVersion, cfg.DataDir)
+	logger.Infof("core", "Starting PowerFlowCharger v%s (DATA_DIR=%s)", appVersion, cfg.DataDir)
 
 	state := NewAppState(cfg)
 
@@ -550,5 +550,5 @@ func main() {
 
 	wg.Wait()
 	bridge.Shutdown()
-	logger.Infof("core", "CarVirtualCharger exited cleanly")
+	logger.Infof("core", "PowerFlowCharger exited cleanly")
 }

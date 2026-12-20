@@ -1,6 +1,6 @@
-# CarVirtualCharger
+# PowerFlowCharger
 
-A modular Go + React service that runs in Docker (and is ready to be wrapped as a Home Assistant OS Add-on) to act as a **virtual EEBUS EVSE (Electric Vehicle Supply Equipment)** bridge for a **Victron GX device (Venus OS v3.80+)**.
+A modular Go + React service by **NotBurros** (**PowerFlow** brand, model **DataEVChargerV1**) that runs in Docker (and as a Home Assistant OS Add-on) to act as a **virtual EEBUS EVSE (Electric Vehicle Supply Equipment)** bridge for a **Victron GX device (Venus OS v3.80+)**.
 
 It announces an EEBUS Charging Station (`EVSE` + `EV` entities) over mDNS (`_ship._tcp`), optionally enriches it with **Volvo Energy API v2** vehicle state and **Shelly Pro 3EM** local power measurements, and serves a lightweight embedded React dashboard with live Server-Sent Events (SSE) logs and an in-app pairing guide.
 
@@ -72,13 +72,18 @@ docker compose logs -f
 docker compose restart
 ```
 
-### 2. Home Assistant OS Add-on Readiness
+### 2. Home Assistant OS Add-on
 
-The repository includes [config.yaml](config.yaml) with:
+The repository includes [repository.yaml](repository.yaml) and [config.yaml](config.yaml) with:
 
 - `host_network: true` (mDNS discovery)
 - `ingress: true` and `ingress_port: 8099` (built React UI uses `base: './'` and relative `./api/...` calls)
 - Automatic `/data` persistence (including `/data/options.json`, which `LoadConfig()` reads automatically as fallback when environment variables are unset)
+
+To install via HAOS Add-on Store:
+1. Open **Settings → Add-ons → Add-on Store → ⋮ → Repositories**.
+2. Add `https://github.com/ruisantox/CarVirtualCharger`.
+3. Install **PowerFlowCharger EEBUS Bridge** and configure it in the **Configuration** tab.
 
 ### 3. Windows 11 `wslc` (WSL Containers) Note
 
@@ -100,9 +105,9 @@ Then open `http://127.0.0.1:8099` in Chrome (using `127.0.0.1` instead of `local
 1. Ensure the container runs on the **same LAN** as the Victron GX with host networking (`UDP 5353` mDNS and `TCP 4712` SHIP reachable).
 2. On the Victron GX screen or Remote Console, open **Settings → EEBUS**.
 3. Look for the advertised device:
-   - **Device Name:** `CarVirtualCharger` (default, customizable via `EEBUS_DEVICE_NAME`)
+   - **Device Name:** `PowerFlowCharger` (default, customizable via `EEBUS_DEVICE_NAME`)
    - **Type:** `ChargingStation`
-   - **Brand / Model:** `VirtualEVSE` / `CarVirtualCharger`
+   - **Brand / Model:** `PowerFlow` / `DataEVChargerV1`
    - Match the **SKI** shown on the Web UI Pairing Card (or **How It Works & Pairing Guide** tab).
 4. Click **Allow / Pair**. With `EEBUS_AUTO_ACCEPT=true` (default), pairing completes automatically and the Web UI badge switches to **Paired / Connected**.
 
@@ -123,11 +128,11 @@ Note: `DATA_DIR` is read from the environment only (defaults to `/data`).
 | `LOG_LEVEL` | `INFO` | `TRACE`, `DEBUG`, `INFO`, `WARN` (or `WARNING`), `ERROR`. |
 | `WEB_PORT` | `8099` | `1..65535`; must differ from `EEBUS_PORT`. |
 | `EEBUS_PORT` | `4712` | `1..65535`; must differ from `WEB_PORT`. |
-| `EEBUS_DEVICE_NAME` | `CarVirtualCharger` | Friendly name shown in Victron GX (`1..63` bytes). |
-| `EEBUS_VENDOR_CODE` | `CarVirtualCharger` | SPINE vendor code. |
-| `EEBUS_BRAND` | `VirtualEVSE` | mDNS `brand=` TXT record and SPINE `BrandName`. |
-| `EEBUS_MODEL` | Value of `EEBUS_DEVICE_NAME` | mDNS `model=` TXT record and SPINE `DeviceCode`. |
-| `EEBUS_SERIAL` | `CVC-000001` | Serial number used in SHIP ID, mDNS TXT, and SPINE metadata. |
+| `EEBUS_DEVICE_NAME` | `PowerFlowCharger` | Friendly name shown in Victron GX (`1..63` bytes). |
+| `EEBUS_VENDOR_CODE` | `NotBurros` | SPINE vendor code. |
+| `EEBUS_BRAND` | `PowerFlow` | mDNS `brand=` TXT record and SPINE `BrandName`. |
+| `EEBUS_MODEL` | `DataEVChargerV1` | mDNS `model=` TXT record and SPINE `DeviceCode`. |
+| `EEBUS_SERIAL` | `PFC-000001` | Serial number used in SHIP ID, mDNS TXT, and SPINE metadata. |
 | `EEBUS_COUNTRY` | `NL` | Certificate country code (2-letter ISO code). |
 | `EEBUS_INTERFACES` | *(empty — all)* | Optional comma-separated interface list, e.g. `eth0,enp3s0`. |
 | `EEBUS_AUTO_ACCEPT` | `true` | Auto-trust incoming SHIP pairing requests (`AllowWaitingForTrust` returns `true`). |

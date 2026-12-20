@@ -1,7 +1,7 @@
-name: "CarVirtualCharger EEBUS Bridge"
+name: "PowerFlowCharger EEBUS Bridge"
 version: "1.0.0"
-slug: "car_virtual_charger"
-description: "Virtual EEBUS EVSE bridge for Victron GX (Venus OS v3.80+) combining Volvo Energy API v2 and Shelly Pro 3EM telemetry."
+slug: "powerflow_charger"
+description: "NotBurros PowerFlow virtual EEBUS EVSE bridge for Victron GX (Venus OS v3.80+) combining Volvo Energy API v2 and Shelly Pro 3EM telemetry."
 url: "https://github.com/ruisantox/CarVirtualCharger"
 arch:
   - aarch64
@@ -14,7 +14,7 @@ host_network: true
 ingress: true
 ingress_port: 8099
 panel_icon: "mdi:ev-station"
-panel_title: "Car Charger EEBUS"
+panel_title: "PowerFlowCharger"
 ports:
   4712/tcp: 4712
   8099/tcp: 8099
@@ -25,10 +25,10 @@ ports_description:
 options:
   log_level: "INFO"
   eebus_port: 4712
-  eebus_device_name: "CarVirtualCharger"
-  eebus_brand: "VirtualEVSE"
-  eebus_model: "CarVirtualCharger"
-  eebus_serial: "CVC-000001"
+  eebus_device_name: "PowerFlowCharger"
+  eebus_brand: "PowerFlow"
+  eebus_model: "DataEVChargerV1"
+  eebus_serial: "PFC-000001"
   eebus_auto_accept: true
   enable_volvo: false
   volvo_vin: ""

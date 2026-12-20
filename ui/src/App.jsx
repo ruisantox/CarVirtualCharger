@@ -212,7 +212,7 @@ export default function App() {
 
   const handleCopySKI = () => copyToClipboard(status?.eebus?.ski || '', setCopied);
   const handleCopyDeviceName = () =>
-    copyToClipboard(status?.eebus?.device_name || 'CarVirtualCharger', setCopiedName);
+    copyToClipboard(status?.eebus?.device_name || 'PowerFlowCharger', setCopiedName);
 
   const handleClearLogs = () => {
     setLogs([]);
@@ -223,11 +223,11 @@ export default function App() {
   const modules = status?.modules || {};
   const service = status?.service || {};
 
-  const deviceName = eebus.device_name || 'CarVirtualCharger';
+  const deviceName = eebus.device_name || 'PowerFlowCharger';
   const mdnsName = eebus.mdns_service_name || deviceName;
-  const brandName = eebus.brand || 'VirtualEVSE';
-  const modelName = eebus.model || 'CarVirtualCharger';
-  const serialNumber = eebus.serial || 'CVC-000001';
+  const brandName = eebus.brand || 'PowerFlow';
+  const modelName = eebus.model || 'DataEVChargerV1';
+  const serialNumber = eebus.serial || 'PFC-000001';
   const deviceType = eebus.device_type || 'ChargingStation';
 
   const phase1 = modules.phase1_eebus;
@@ -253,7 +253,7 @@ export default function App() {
     <div className="app-shell">
       <header className="top-header">
         <div className="brand-block">
-          <h1>CarVirtualCharger</h1>
+          <h1>PowerFlowCharger</h1>
           <p className="brand-subtitle">
             EEBUS Virtual EVSE Bridge for Victron GX (Venus OS v3.80+)
           </p>
@@ -740,7 +740,7 @@ export default function App() {
 
           <section className="panel guide-card">
             <div className="section-label">Architecture Overview</div>
-            <h2>How CarVirtualCharger Works (3-Phase Pipeline)</h2>
+            <h2>How PowerFlowCharger Works (3-Phase Pipeline)</h2>
             <div className="flow-diagram" role="img" aria-label="Telemetry pipeline from Volvo and Shelly through fusion filter and EEBUS bridge to Victron GX">
               <div className="flow-stack">
                 <div className="flow-node">
@@ -816,7 +816,7 @@ export default function App() {
               <div className="rule-example">
                 <strong>Example:</strong> You plug into a public DC fast charger on the highway.
                 Volvo reports <code>CHARGING (DC)</code> while your home Shelly reads{' '}
-                <code>4 W</code> (≤ 50 W). CarVirtualCharger reports{' '}
+                <code>4 W</code> (≤ 50 W). PowerFlowCharger reports{' '}
                 <strong>Standby / 0 W</strong> to Victron GX so your home ESS and VRM consumption
                 graphs stay accurate.
               </div>
