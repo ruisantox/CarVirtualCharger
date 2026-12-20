@@ -355,18 +355,23 @@ func (b *EEBUSBridge) PairRemoteService(ski, name string) error {
 		return errors.New("EEBUS service is not initialized")
 	}
 
+	// Do not pass the mDNS service name as ShipID — peers like Victron GX use
+	// a different SHIP accessMethods id (e.g. "VE-GX-..."), which would fail
+	// ship-go's strict SHIP ID check. Clear any stale cached entry first.
 	b.mu.Lock()
-	existing, known := b.trustedPeers[normalized]
+	existing, hadCached := b.trustedPeers[normalized]
+	if hadCached {
+		delete(b.trustedPeers, normalized)
+		_ = saveTrustedPeers(b.peersFile, b.trustedPeers)
+	}
 	b.mu.Unlock()
 
-	var identity shipapi.ServiceIdentity
-	if known {
-		identity = existing
-	} else {
-		identity = shipapi.NewServiceIdentity(normalized, "", strings.TrimSpace(name))
+	if hadCached {
+		b.svc.UnregisterRemoteService(existing)
 	}
 
-	b.logger.Infof("eebus", "Initiating outbound SHIP pairing/connection to %s", identity.String())
+	identity := shipapi.NewServiceIdentity(normalized, "", "")
+	b.logger.Infof("eebus", "Initiating outbound SHIP pairing/connection to SKI %s (%s)", normalized, strings.TrimSpace(name))
 	b.svc.RegisterRemoteService(identity)
 	return nil
 }
