@@ -738,15 +738,51 @@ export default function App() {
 
           <section className="panel charge-control-bar" aria-label="Home Charging Control">
             <div className="charge-control-info">
-              <div className="section-label">Home Session (No GPS) &amp; Controller Mode</div>
+              <div className="section-label">
+                Home Session ({(telemetry.home_detection_mode || 'manual').toUpperCase()}) &amp; Controller Mode
+              </div>
               <div className="charge-control-title-row">
                 <strong>
                   {telemetry.home_charging_active
                     ? 'Charging at Home'
-                    : telemetry.manual_home_charge
-                      ? 'At Home (Paused / Waiting)'
-                      : 'Not Marked at Home'}
+                    : telemetry.at_home_by_gps && telemetry.home_detection_mode !== 'manual'
+                      ? 'At Home (GPS)'
+                      : telemetry.manual_home_charge
+                        ? 'At Home (Paused / Waiting)'
+                        : 'Not Marked at Home'}
                 </strong>
+                <span
+                  className={`status-badge ${
+                    telemetry.home_detection_mode === 'gps' || telemetry.home_detection_mode === 'hybrid'
+                      ? telemetry.at_home_by_gps
+                        ? 'badge-ok'
+                        : 'badge-info'
+                      : 'badge-muted'
+                  }`}
+                >
+                  <span className="dot" />
+                  <span>
+                    {telemetry.home_detection_mode === 'gps'
+                      ? telemetry.at_home_by_gps
+                        ? 'GPS: At Home'
+                        : 'GPS: Away'
+                      : telemetry.home_detection_mode === 'hybrid'
+                        ? telemetry.at_home_by_gps
+                          ? 'Hybrid: GPS Home'
+                          : 'Hybrid: Manual'
+                        : 'Mode: Manual'}
+                  </span>
+                </span>
+                {typeof telemetry.distance_from_home_m === 'number' && (
+                  <span className="status-badge badge-muted">
+                    <span className="dot" />
+                    <span>
+                      {telemetry.distance_from_home_m >= 1000
+                        ? `${(telemetry.distance_from_home_m / 1000).toFixed(1)} km from home`
+                        : `${Math.round(telemetry.distance_from_home_m)} m from home`}
+                    </span>
+                  </span>
+                )}
                 <span
                   className={`status-badge ${
                     telemetry.home_charging_active

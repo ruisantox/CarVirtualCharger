@@ -20,7 +20,10 @@ const (
 	defaultEEBUSModel         = "DataEVChargerV1"
 	defaultEEBUSSerial        = "PFC-000001"
 	defaultVolvoTokenURL      = "https://auth.volvocars.com/realms/volvocars/protocol/openid-connect/token"
-	defaultVolvoAPIBaseURL    = "https://api.volvocars.com/energy/v2"
+	defaultVolvoAPIBaseURL      = "https://api.volvocars.com/energy/v2"
+	defaultVolvoLocationBaseURL = "https://api.volvocars.com/location/v1"
+	defaultHomeDetectionMode    = "manual"
+	defaultHomeRadiusMeters     = 150.0
 	defaultVolvoPollSeconds   = 20
 	defaultTeslaAuthURL       = "https://auth.tesla.com/oauth2/v3/authorize"
 	defaultTeslaTokenURL      = "https://fleet-auth.prd.vn.cloud.tesla.com/oauth2/v3/token"
@@ -53,17 +56,25 @@ type Config struct {
 	EEBUSMinPowerW    float64
 	EEBUSMaxPowerW    float64
 
+	// Home Detection (Manual button vs GPS geofence vs Hybrid)
+	HomeDetectionMode string
+	HomeLatitude      float64
+	HomeLongitude     float64
+	HomeHasCoords     bool
+	HomeRadiusMeters  float64
+
 	// Car API: Volvo Energy API v2
-	EnableVolvo       bool
-	VolvoVIN          string
-	VolvoAPIKey       string
-	VolvoClientID     string
-	VolvoClientSecret string
-	VolvoRefreshToken string
-	VolvoAccessToken  string
-	VolvoTokenURL     string
-	VolvoAPIBaseURL   string
-	VolvoPollInterval time.Duration
+	EnableVolvo            bool
+	VolvoVIN               string
+	VolvoAPIKey            string
+	VolvoClientID          string
+	VolvoClientSecret      string
+	VolvoRefreshToken      string
+	VolvoAccessToken       string
+	VolvoTokenURL          string
+	VolvoAPIBaseURL        string
+	VolvoLocationAPIBaseURL string
+	VolvoPollInterval      time.Duration
 
 	// Car API: Tesla Fleet API
 	EnableTesla       bool
@@ -205,6 +216,26 @@ func LoadConfig() (Config, error) {
 	if err != nil {
 		return Config{}, err
 	}
+	homeMode := strings.ToLower(src.getString("HOME_DETECTION_MODE", defaultHomeDetectionMode))
+	switch homeMode {
+	case "manual", "gps", "hybrid":
+	default:
+		return Config{}, fmt.Errorf("invalid HOME_DETECTION_MODE=%q (expected manual, gps, or hybrid)", homeMode)
+	}
+	_, hasHomeLat := src.lookupRaw("HOME_LATITUDE")
+	_, hasHomeLon := src.lookupRaw("HOME_LONGITUDE")
+	homeLat, err := src.getFloat("HOME_LATITUDE", 0)
+	if err != nil {
+		return Config{}, err
+	}
+	homeLon, err := src.getFloat("HOME_LONGITUDE", 0)
+	if err != nil {
+		return Config{}, err
+	}
+	homeRadius, err := src.getFloat("HOME_RADIUS_METERS", defaultHomeRadiusMeters)
+	if err != nil {
+		return Config{}, err
+	}
 	enableTesla, err := src.getBool("ENABLE_TESLA", false)
 	if err != nil {
 		return Config{}, err
@@ -290,16 +321,22 @@ func LoadConfig() (Config, error) {
 		EEBUSMDNSProvider:     mdnsProvider,
 		EEBUSMinPowerW:        minPowerW,
 		EEBUSMaxPowerW:        maxPowerW,
-		EnableVolvo:           enableVolvo,
-		VolvoVIN:              strings.ToUpper(src.getString("VOLVO_VIN", "")),
-		VolvoAPIKey:           src.getString("VOLVO_API_KEY", ""),
-		VolvoClientID:         src.getString("VOLVO_CLIENT_ID", ""),
-		VolvoClientSecret:     src.getString("VOLVO_CLIENT_SECRET", ""),
-		VolvoRefreshToken:     src.getString("VOLVO_REFRESH_TOKEN", ""),
-		VolvoAccessToken:      src.getString("VOLVO_ACCESS_TOKEN", ""),
-		VolvoTokenURL:         src.getString("VOLVO_TOKEN_URL", defaultVolvoTokenURL),
-		VolvoAPIBaseURL:       strings.TrimRight(src.getString("VOLVO_API_BASE_URL", defaultVolvoAPIBaseURL), "/"),
-		VolvoPollInterval:     time.Duration(volvoPollSec) * time.Second,
+		HomeDetectionMode:       homeMode,
+		HomeLatitude:            homeLat,
+		HomeLongitude:           homeLon,
+		HomeHasCoords:           hasHomeLat && hasHomeLon && !(homeLat == 0 && homeLon == 0),
+		HomeRadiusMeters:        homeRadius,
+		EnableVolvo:             enableVolvo,
+		VolvoVIN:                strings.ToUpper(src.getString("VOLVO_VIN", "")),
+		VolvoAPIKey:             src.getString("VOLVO_API_KEY", ""),
+		VolvoClientID:           src.getString("VOLVO_CLIENT_ID", ""),
+		VolvoClientSecret:       src.getString("VOLVO_CLIENT_SECRET", ""),
+		VolvoRefreshToken:       src.getString("VOLVO_REFRESH_TOKEN", ""),
+		VolvoAccessToken:        src.getString("VOLVO_ACCESS_TOKEN", ""),
+		VolvoTokenURL:           src.getString("VOLVO_TOKEN_URL", defaultVolvoTokenURL),
+		VolvoAPIBaseURL:         strings.TrimRight(src.getString("VOLVO_API_BASE_URL", defaultVolvoAPIBaseURL), "/"),
+		VolvoLocationAPIBaseURL: strings.TrimRight(src.getString("VOLVO_LOCATION_API_BASE_URL", defaultVolvoLocationBaseURL), "/"),
+		VolvoPollInterval:       time.Duration(volvoPollSec) * time.Second,
 		EnableTesla:           enableTesla,
 		TeslaVIN:              strings.ToUpper(src.getString("TESLA_VIN", "")),
 		TeslaClientID:         src.getString("TESLA_CLIENT_ID", ""),
@@ -349,6 +386,15 @@ func (c Config) Validate() error {
 	}
 	if c.TeslaPollInterval < time.Second {
 		return fmt.Errorf("TESLA_POLL_INTERVAL_SECONDS must be >= 1")
+	}
+	if c.HomeLatitude < -90 || c.HomeLatitude > 90 {
+		return fmt.Errorf("HOME_LATITUDE must be between -90 and 90, got %v", c.HomeLatitude)
+	}
+	if c.HomeLongitude < -180 || c.HomeLongitude > 180 {
+		return fmt.Errorf("HOME_LONGITUDE must be between -180 and 180, got %v", c.HomeLongitude)
+	}
+	if c.HomeRadiusMeters < 10 || c.HomeRadiusMeters > 5000 {
+		return fmt.Errorf("HOME_RADIUS_METERS must be between 10 and 5000, got %v", c.HomeRadiusMeters)
 	}
 	if c.ShellyPollInterval < time.Second {
 		return fmt.Errorf("SHELLY_POLL_INTERVAL_SECONDS must be >= 1")

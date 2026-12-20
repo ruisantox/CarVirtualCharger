@@ -28,7 +28,13 @@ services:
       EEBUS_MIN_POWER_W: ${EEBUS_MIN_POWER_W:-}
       EEBUS_MAX_POWER_W: ${EEBUS_MAX_POWER_W:-}
 
-      # Phase 2 (Optional Volvo Energy API v2)
+      # Home Detection (manual, gps, or hybrid)
+      HOME_DETECTION_MODE: ${HOME_DETECTION_MODE:-manual}
+      HOME_LATITUDE: ${HOME_LATITUDE:-}
+      HOME_LONGITUDE: ${HOME_LONGITUDE:-}
+      HOME_RADIUS_METERS: ${HOME_RADIUS_METERS:-150}
+
+      # Car API (Optional Volvo Energy API v2)
       ENABLE_VOLVO: ${ENABLE_VOLVO:-false}
       VOLVO_VIN: ${VOLVO_VIN:-}
       VOLVO_API_KEY: ${VOLVO_API_KEY:-}

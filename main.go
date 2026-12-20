@@ -3,6 +3,7 @@ package main
 import (
 	"context"
 	"fmt"
+	"math"
 	"os"
 	"os/signal"
 	"sync"
@@ -12,7 +13,7 @@ import (
 	"github.com/enbility/spine-go/model"
 )
 
-const appVersion = "1.8.0"
+const appVersion = "1.9.0-gps"
 
 type ServiceMeta struct {
 	Name          string    `json:"name"`
@@ -68,6 +69,11 @@ type BridgeTelemetry struct {
 	CarCharging             bool                                    `json:"car_charging"`
 	HomeChargingActive      bool                                    `json:"home_charging_active"`
 	ManualHomeCharge        bool                                    `json:"manual_home_charge"`
+	HomeDetectionMode       string                                  `json:"home_detection_mode"`
+	AtHomeByGPS             bool                                    `json:"at_home_by_gps"`
+	DistanceFromHomeM       *float64                                `json:"distance_from_home_m,omitempty"`
+	CarLatitude             *float64                                `json:"car_latitude,omitempty"`
+	CarLongitude            *float64                                `json:"car_longitude,omitempty"`
 	VictronControlEnabled   bool                                    `json:"victron_control_enabled"`
 	PublicChargerIgnored    bool                                    `json:"public_charger_ignored"`
 	SocPercent              *float64                                `json:"soc_percent"`
@@ -433,7 +439,31 @@ func cloneTelemetry(t BridgeTelemetry) BridgeTelemetry {
 		v := *t.LastVictronCommandAt
 		out.LastVictronCommandAt = &v
 	}
+	if t.DistanceFromHomeM != nil {
+		v := *t.DistanceFromHomeM
+		out.DistanceFromHomeM = &v
+	}
+	if t.CarLatitude != nil {
+		v := *t.CarLatitude
+		out.CarLatitude = &v
+	}
+	if t.CarLongitude != nil {
+		v := *t.CarLongitude
+		out.CarLongitude = &v
+	}
 	return out
+}
+
+// haversineMeters returns the great-circle distance in meters between two WGS-84 coordinates.
+func haversineMeters(lat1, lon1, lat2, lon2 float64) float64 {
+	const earthRadiusM = 6371000.0
+	rad := math.Pi / 180.0
+	dLat := (lat2 - lat1) * rad
+	dLon := (lon2 - lon1) * rad
+	a := math.Sin(dLat/2)*math.Sin(dLat/2) +
+		math.Cos(lat1*rad)*math.Cos(lat2*rad)*math.Sin(dLon/2)*math.Sin(dLon/2)
+	c := 2 * math.Atan2(math.Sqrt(a), math.Sqrt(1-a))
+	return earthRadiusM * c
 }
 
 func copyFloatMap(src map[string]float64) map[string]float64 {
@@ -500,6 +530,34 @@ func (s *AppState) recomputeLocked() BridgeTelemetry {
 	volvoCharging := volvoEnabled && s.volvoState.Available && s.volvoState.ChargingStatus == "CHARGING"
 	shellyActivePower := shellyEnabled && s.shellyState.Available && s.shellyState.PowerW > s.cfg.ShellyActiveThreshold
 
+	t.HomeDetectionMode = s.cfg.HomeDetectionMode
+	if t.HomeDetectionMode == "" {
+		t.HomeDetectionMode = defaultHomeDetectionMode
+	}
+	if volvoEnabled && s.volvoState.Latitude != nil && s.volvoState.Longitude != nil {
+		lat := *s.volvoState.Latitude
+		lon := *s.volvoState.Longitude
+		t.CarLatitude = &lat
+		t.CarLongitude = &lon
+		if s.cfg.HomeHasCoords {
+			dist := haversineMeters(s.cfg.HomeLatitude, s.cfg.HomeLongitude, lat, lon)
+			t.DistanceFromHomeM = &dist
+			radius := s.cfg.HomeRadiusMeters
+			if radius <= 0 {
+				radius = defaultHomeRadiusMeters
+			}
+			t.AtHomeByGPS = dist <= radius
+		}
+	}
+
+	effectiveHome := s.manualHomeCharge
+	switch t.HomeDetectionMode {
+	case "gps":
+		effectiveHome = t.AtHomeByGPS
+	case "hybrid":
+		effectiveHome = t.AtHomeByGPS || s.manualHomeCharge
+	}
+
 	switch {
 	case !volvoEnabled && !shellyEnabled:
 		t.Mode = "phase1_test"
@@ -526,11 +584,11 @@ func (s *AppState) recomputeLocked() BridgeTelemetry {
 		t.Mode = "volvo_only"
 		t.CarConnected = volvoPlugged
 		t.CarCharging = volvoCharging
-		if s.manualHomeCharge {
+		if effectiveHome {
 			t.CarConnected = true
 			t.PublicChargerIgnored = false
 			if !s.volvoState.Available {
-				// No fresh Car API state yet: trust the user's manual Charge toggle
+				// No fresh Car API state yet: trust the active home flag
 				t.HomeChargingActive = true
 				t.CarCharging = true
 				t.OperatingState = model.DeviceDiagnosisOperatingStateTypeNormalOperation
@@ -539,20 +597,32 @@ func (s *AppState) recomputeLocked() BridgeTelemetry {
 				t.HomeChargingActive = true
 				t.CarCharging = true
 				t.OperatingState = model.DeviceDiagnosisOperatingStateTypeNormalOperation
-				t.OperatingLabel = "Charging (Home · Car API)"
+				if t.AtHomeByGPS && t.HomeDetectionMode != "manual" {
+					t.OperatingLabel = "Charging (Home · GPS)"
+				} else {
+					t.OperatingLabel = "Charging (Home · Car API)"
+				}
 			} else {
 				// Stay armed at home when paused/idle — an external controller may
-				// be pausing charging, so only pressing Off ends the home session.
+				// be pausing charging, so only ending the session clears it.
 				t.HomeChargingActive = false
 				t.CarCharging = false
 				t.OperatingState = model.DeviceDiagnosisOperatingStateTypeStandby
-				t.OperatingLabel = "Paused / Waiting (At Home)"
+				if t.AtHomeByGPS && t.HomeDetectionMode != "manual" {
+					t.OperatingLabel = "At Home (GPS · Idle)"
+				} else {
+					t.OperatingLabel = "Paused / Waiting (At Home)"
+				}
 			}
 		} else if volvoCharging {
 			t.HomeChargingActive = false
 			t.PublicChargerIgnored = true
 			t.OperatingState = model.DeviceDiagnosisOperatingStateTypeStandby
-			t.OperatingLabel = "Charging Away (Press Charge if Home)"
+			if t.HomeDetectionMode == "gps" {
+				t.OperatingLabel = "Charging Away (GPS Outside Home)"
+			} else {
+				t.OperatingLabel = "Charging Away (Press Charge if Home)"
+			}
 		} else if volvoPlugged {
 			t.HomeChargingActive = false
 			t.OperatingState = model.DeviceDiagnosisOperatingStateTypeStandby

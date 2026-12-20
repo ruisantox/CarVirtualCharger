@@ -1,5 +1,5 @@
 name: "PowerFlowCharger EEBUS Bridge"
-version: "1.8.0"
+version: "1.9.0-gps"
 slug: "powerflow_charger"
 description: "NotBurros PowerFlow virtual EEBUS EVSE bridge for EEBUS EMS systems and Car Web APIs (Volvo Energy API v2 & Tesla Fleet API)."
 url: "https://github.com/ruisantox/CarVirtualCharger"
@@ -26,6 +26,10 @@ options:
   eebus_model: "DataEVChargerV1"
   eebus_serial: "PFC-000001"
   eebus_auto_accept: true
+  home_detection_mode: "manual"
+  home_latitude: 0.0
+  home_longitude: 0.0
+  home_radius_meters: 150.0
   enable_volvo: false
   volvo_vin: ""
   volvo_api_key: ""
@@ -56,6 +60,10 @@ schema:
   eebus_model: "str"
   eebus_serial: "str"
   eebus_auto_accept: "bool"
+  home_detection_mode: "list(manual|gps|hybrid)"
+  home_latitude: "float(-90,90)?"
+  home_longitude: "float(-180,180)?"
+  home_radius_meters: "float(10,5000)"
   enable_volvo: "bool"
   volvo_vin: "str?"
   volvo_api_key: "password?"

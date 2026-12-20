@@ -36,6 +36,9 @@ type VolvoState struct {
 	TargetSocPercent        *int       `json:"target_soc_percent"`
 	EstimatedChargeMinutes  *int       `json:"estimated_charge_minutes"`
 	ChargingCurrentLimitA   *int       `json:"charging_current_limit_a"`
+	Latitude                *float64   `json:"latitude,omitempty"`
+	Longitude               *float64   `json:"longitude,omitempty"`
+	LocationUpdatedAt       *time.Time `json:"location_updated_at,omitempty"`
 	TokenExpiresAt          *time.Time `json:"token_expires_at,omitempty"`
 	HasRefreshToken         bool       `json:"has_refresh_token"`
 	PollMode                string     `json:"poll_mode,omitempty"`
@@ -301,7 +304,7 @@ func (p *VolvoPoller) BuildOAuthAuthURL(redirectURI string) (string, string, err
 	q.Set("client_id", p.cfg.VolvoClientID)
 	q.Set("response_type", "code")
 	q.Set("redirect_uri", redirectURI)
-	q.Set("scope", defaultVolvoOAuthScopes)
+	q.Set("scope", p.oauthScopes())
 	q.Set("state", state)
 	q.Set("code_challenge", codeChallenge)
 	q.Set("code_challenge_method", "S256")
@@ -726,7 +729,85 @@ func (p *VolvoPoller) PollOnce(ctx context.Context) (VolvoState, error) {
 	state.HasRefreshToken = p.tokens.RefreshToken != ""
 	p.mu.Unlock()
 
+	if p.cfg.HomeDetectionMode == "gps" || p.cfg.HomeDetectionMode == "hybrid" {
+		if lat, lon, locTS, locErr := p.fetchLocation(ctx, token); locErr != nil {
+			p.logger.Debugf("volvo", "Location API v1 fetch skipped/failed: %v", locErr)
+		} else {
+			state.Latitude = &lat
+			state.Longitude = &lon
+			if locTS != nil {
+				state.LocationUpdatedAt = locTS
+			}
+		}
+	}
+
 	return state, nil
+}
+
+func (p *VolvoPoller) oauthScopes() string {
+	if p.cfg.HomeDetectionMode == "gps" || p.cfg.HomeDetectionMode == "hybrid" {
+		return defaultVolvoOAuthScopes + " location:read"
+	}
+	return defaultVolvoOAuthScopes
+}
+
+type volvoLocationResponse struct {
+	Data struct {
+		Geometry struct {
+			Type        string    `json:"type"`
+			Coordinates []float64 `json:"coordinates"` // GeoJSON order: [lon, lat]
+		} `json:"geometry"`
+		Properties struct {
+			Timestamp string `json:"timestamp"`
+		} `json:"properties"`
+	} `json:"data"`
+}
+
+// fetchLocation calls Volvo Location API v1 (GET /location/v1/vehicles/{vin}/location).
+func (p *VolvoPoller) fetchLocation(ctx context.Context, accessToken string) (float64, float64, *time.Time, error) {
+	base := strings.TrimRight(p.cfg.VolvoLocationAPIBaseURL, "/")
+	if base == "" {
+		base = defaultVolvoLocationBaseURL
+	}
+	endpoint := fmt.Sprintf("%s/vehicles/%s/location", base, url.PathEscape(p.cfg.VolvoVIN))
+	req, err := http.NewRequestWithContext(ctx, http.MethodGet, endpoint, nil)
+	if err != nil {
+		return 0, 0, nil, err
+	}
+	req.Header.Set("Accept", "application/json")
+	req.Header.Set("Authorization", "Bearer "+accessToken)
+	req.Header.Set("vcc-api-key", p.cfg.VolvoAPIKey)
+
+	resp, err := p.httpClient.Do(req)
+	if err != nil {
+		return 0, 0, nil, err
+	}
+	defer resp.Body.Close()
+
+	body, err := io.ReadAll(io.LimitReader(resp.Body, 1<<20))
+	if err != nil {
+		return 0, 0, nil, err
+	}
+	if resp.StatusCode != http.StatusOK {
+		return 0, 0, nil, fmt.Errorf("HTTP %d: %s", resp.StatusCode, strings.TrimSpace(string(body)))
+	}
+
+	var parsed volvoLocationResponse
+	if err := json.Unmarshal(body, &parsed); err != nil {
+		return 0, 0, nil, err
+	}
+	coords := parsed.Data.Geometry.Coordinates
+	if len(coords) < 2 {
+		return 0, 0, nil, errors.New("location response missing coordinates")
+	}
+	lon, lat := coords[0], coords[1]
+	var ts *time.Time
+	if rawTS := strings.TrimSpace(parsed.Data.Properties.Timestamp); rawTS != "" {
+		if t, parseErr := time.Parse(time.RFC3339, rawTS); parseErr == nil {
+			ts = &t
+		}
+	}
+	return lat, lon, ts, nil
 }
 
 // CheckCapabilities performs a best-effort call to Volvo Energy API v2

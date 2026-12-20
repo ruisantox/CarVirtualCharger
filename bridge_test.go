@@ -978,3 +978,73 @@ func TestTeslaOAuthAndChargeState(t *testing.T) {
 		t.Fatalf("expected tesla_token.json removed, err=%v", err)
 	}
 }
+
+func TestGPSHomeDetectionAndVolvoLocation(t *testing.T) {
+	// Roughly ~35m apart in Amsterdam
+	dist := haversineMeters(52.36760, 4.90410, 52.36790, 4.90425)
+	if dist < 25 || dist > 50 {
+		t.Fatalf("expected ~35m distance, got %.2fm", dist)
+	}
+
+	// Mock Volvo Energy API v2 + Location API v1
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set("Content-Type", "application/json")
+		switch {
+		case strings.Contains(r.URL.Path, "/location/v1/vehicles/"):
+			_, _ = w.Write([]byte(`{"data":{"geometry":{"type":"Point","coordinates":[4.90425,52.36790]},"properties":{"timestamp":"2026-12-20T18:00:00Z"}}}`))
+		case strings.Contains(r.URL.Path, "/vehicles/"):
+			_, _ = w.Write([]byte(`{"batteryChargeLevel":{"value":65.0,"status":"OK"},"chargerConnectionStatus":{"value":"CONNECTED","status":"OK"},"chargingStatus":{"value":"CHARGING","status":"OK"},"chargingType":{"value":"AC","status":"OK"}}`))
+		default:
+			w.WriteHeader(http.StatusNotFound)
+		}
+	}))
+	defer srv.Close()
+
+	cfg := testBaseConfig(t)
+	cfg.EnableVolvo = true
+	cfg.VolvoVIN = "YV1TESTGPS000001"
+	cfg.VolvoAPIKey = "vcc-key"
+	cfg.VolvoAccessToken = "test-tok"
+	cfg.VolvoAPIBaseURL = srv.URL + "/energy/v2"
+	cfg.VolvoLocationAPIBaseURL = srv.URL + "/location/v1"
+	cfg.HomeDetectionMode = "gps"
+	cfg.HomeHasCoords = true
+	cfg.HomeLatitude = 52.36760
+	cfg.HomeLongitude = 4.90410
+	cfg.HomeRadiusMeters = 150
+
+	logger := NewRingLogger(LevelDebug)
+	logger.SetOutput(io.Discard)
+	poller, err := NewVolvoPoller(cfg, logger, srv.Client())
+	if err != nil {
+		t.Fatalf("NewVolvoPoller failed: %v", err)
+	}
+	authURL, _, err := poller.BuildOAuthAuthURL("https://my.home-assistant.io/redirect/oauth")
+	if err == nil && !strings.Contains(authURL, "location%3Aread") {
+		t.Fatalf("expected location:read in OAuth scopes when GPS mode enabled")
+	}
+
+	st, err := poller.PollOnce(context.Background())
+	if err != nil {
+		t.Fatalf("PollOnce with location failed: %v", err)
+	}
+	if st.Latitude == nil || st.Longitude == nil || *st.Latitude != 52.36790 || *st.Longitude != 4.90425 {
+		t.Fatalf("unexpected decoded GPS coordinates: lat=%v lon=%v", st.Latitude, st.Longitude)
+	}
+
+	appState := NewAppState(cfg)
+	appState.SetPhase2Status(true, true, "running", "ok")
+	tel := appState.UpdateVolvo(st)
+	if !tel.AtHomeByGPS || !tel.HomeChargingActive || tel.PublicChargerIgnored {
+		t.Fatalf("expected GPS home charging active, got %+v", tel)
+	}
+
+	// Move car far away -> GPS mode must ignore charging
+	awayLat, awayLon := 52.5000, 5.1000
+	st.Latitude = &awayLat
+	st.Longitude = &awayLon
+	telAway := appState.UpdateVolvo(st)
+	if telAway.AtHomeByGPS || telAway.HomeChargingActive || !telAway.PublicChargerIgnored {
+		t.Fatalf("expected charging ignored when outside home radius, got %+v", telAway)
+	}
+}
