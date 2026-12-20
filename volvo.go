@@ -2,6 +2,8 @@ package main
 
 import (
 	"context"
+	"crypto/rand"
+	"encoding/hex"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -12,6 +14,12 @@ import (
 	"strings"
 	"sync"
 	"time"
+)
+
+const (
+	defaultVolvoIdlePollInterval = 5 * time.Minute
+	defaultVolvoOAuthScopes      = "openid energy:state:read energy:capability:read"
+	oauthStateTTL                = 15 * time.Minute
 )
 
 type VolvoState struct {
@@ -27,9 +35,20 @@ type VolvoState struct {
 	ChargingCurrentLimitA   *int       `json:"charging_current_limit_a"`
 	TokenExpiresAt          *time.Time `json:"token_expires_at,omitempty"`
 	HasRefreshToken         bool       `json:"has_refresh_token"`
+	PollMode                string     `json:"poll_mode,omitempty"`
 	LastPollAt              *time.Time `json:"last_poll_at"`
 	LastSuccessAt           *time.Time `json:"last_success_at"`
 	LastError               string     `json:"last_error"`
+}
+
+type VolvoOAuthStatus struct {
+	Configured      bool       `json:"configured"`
+	HasClientCreds  bool       `json:"has_client_creds"`
+	HasRefreshToken bool       `json:"has_refresh_token"`
+	HasAccessToken  bool       `json:"has_access_token"`
+	TokenExpiresAt  *time.Time `json:"token_expires_at,omitempty"`
+	AuthEndpoint    string     `json:"auth_endpoint"`
+	Scopes          string     `json:"scopes"`
 }
 
 // CarController abstracts charging actuation for the configured vehicle/wallbox.
@@ -118,8 +137,10 @@ type VolvoPoller struct {
 	logger     *RingLogger
 	httpClient *http.Client
 
-	mu     sync.Mutex
-	tokens volvoTokenFile
+	mu            sync.Mutex
+	tokens        volvoTokenFile
+	pendingStates map[string]time.Time
+	wakeCh        chan struct{}
 }
 
 func NewVolvoPoller(cfg Config, logger *RingLogger, client *http.Client) (*VolvoPoller, error) {
@@ -128,9 +149,11 @@ func NewVolvoPoller(cfg Config, logger *RingLogger, client *http.Client) (*Volvo
 	}
 
 	p := &VolvoPoller{
-		cfg:        cfg,
-		logger:     logger,
-		httpClient: client,
+		cfg:           cfg,
+		logger:        logger,
+		httpClient:    client,
+		pendingStates: make(map[string]time.Time),
+		wakeCh:        make(chan struct{}, 1),
 	}
 
 	if err := p.loadTokens(); err != nil {
@@ -138,6 +161,207 @@ func NewVolvoPoller(cfg Config, logger *RingLogger, client *http.Client) (*Volvo
 	}
 
 	return p, nil
+}
+
+// TriggerPoll wakes the Run loop to perform an immediate poll (non-blocking).
+func (p *VolvoPoller) TriggerPoll() {
+	if p == nil || p.wakeCh == nil {
+		return
+	}
+	select {
+	case p.wakeCh <- struct{}{}:
+	default:
+	}
+}
+
+func (p *VolvoPoller) authEndpointURL() string {
+	tokenURL := strings.TrimSpace(p.cfg.VolvoTokenURL)
+	if strings.HasSuffix(tokenURL, "/token") {
+		return strings.TrimSuffix(tokenURL, "/token") + "/auth"
+	}
+	return "https://auth.volvocars.com/realms/volvocars/protocol/openid-connect/auth"
+}
+
+func (p *VolvoPoller) OAuthStatus() VolvoOAuthStatus {
+	p.mu.Lock()
+	defer p.mu.Unlock()
+	var exp *time.Time
+	if !p.tokens.ExpiresAt.IsZero() {
+		v := p.tokens.ExpiresAt
+		exp = &v
+	}
+	hasClient := p.cfg.VolvoClientID != "" && p.cfg.VolvoClientSecret != ""
+	hasRefresh := p.tokens.RefreshToken != ""
+	hasAccess := p.tokens.AccessToken != ""
+	return VolvoOAuthStatus{
+		Configured:      hasClient && (hasRefresh || hasAccess) && p.cfg.VolvoVIN != "" && p.cfg.VolvoAPIKey != "",
+		HasClientCreds:  hasClient,
+		HasRefreshToken: hasRefresh,
+		HasAccessToken:  hasAccess,
+		TokenExpiresAt:  exp,
+		AuthEndpoint:    p.authEndpointURL(),
+		Scopes:          defaultVolvoOAuthScopes,
+	}
+}
+
+// BuildOAuthAuthURL generates the Volvo Keycloak authorization URL and stores a
+// short-lived CSRF state nonce.
+func (p *VolvoPoller) BuildOAuthAuthURL(redirectURI string) (string, string, error) {
+	if p.cfg.VolvoClientID == "" || p.cfg.VolvoClientSecret == "" {
+		return "", "", errors.New("VOLVO_CLIENT_ID and VOLVO_CLIENT_SECRET must be configured first")
+	}
+	redirectURI = strings.TrimSpace(redirectURI)
+	if redirectURI == "" {
+		return "", "", errors.New("redirect_uri is required")
+	}
+
+	nonce := make([]byte, 16)
+	if _, err := rand.Read(nonce); err != nil {
+		return "", "", fmt.Errorf("generate oauth state: %w", err)
+	}
+	state := hex.EncodeToString(nonce)
+
+	now := time.Now().UTC()
+	p.mu.Lock()
+	for k, exp := range p.pendingStates {
+		if now.After(exp) {
+			delete(p.pendingStates, k)
+		}
+	}
+	p.pendingStates[state] = now.Add(oauthStateTTL)
+	p.mu.Unlock()
+
+	q := url.Values{}
+	q.Set("client_id", p.cfg.VolvoClientID)
+	q.Set("response_type", "code")
+	q.Set("redirect_uri", redirectURI)
+	q.Set("scope", defaultVolvoOAuthScopes)
+	q.Set("state", state)
+
+	return p.authEndpointURL() + "?" + q.Encode(), state, nil
+}
+
+// ExchangeOAuthCode accepts either a raw authorization code or a full pasted
+// callback URL, exchanges it for OAuth2 tokens, and persists volvo_token.json.
+func (p *VolvoPoller) ExchangeOAuthCode(ctx context.Context, rawInput, redirectURI, providedState string) error {
+	if p.cfg.VolvoClientID == "" || p.cfg.VolvoClientSecret == "" {
+		return errors.New("VOLVO_CLIENT_ID and VOLVO_CLIENT_SECRET must be configured first")
+	}
+	rawInput = strings.TrimSpace(rawInput)
+	redirectURI = strings.TrimSpace(redirectURI)
+	if rawInput == "" {
+		return errors.New("authorization code or callback URL is required")
+	}
+	if redirectURI == "" {
+		return errors.New("redirect_uri is required")
+	}
+
+	code := rawInput
+	state := strings.TrimSpace(providedState)
+	if strings.Contains(rawInput, "code=") {
+		parseTarget := rawInput
+		if strings.HasPrefix(parseTarget, "?") {
+			parseTarget = "http://localhost" + parseTarget
+		}
+		if parsed, err := url.Parse(parseTarget); err == nil {
+			q := parsed.Query()
+			if c := strings.TrimSpace(q.Get("code")); c != "" {
+				code = c
+			}
+			if s := strings.TrimSpace(q.Get("state")); s != "" {
+				state = s
+			}
+			if errParam := strings.TrimSpace(q.Get("error")); errParam != "" {
+				desc := strings.TrimSpace(q.Get("error_description"))
+				if desc != "" {
+					return fmt.Errorf("volvo login error: %s (%s)", errParam, desc)
+				}
+				return fmt.Errorf("volvo login error: %s", errParam)
+			}
+		}
+	}
+
+	// Validate CSRF state when present
+	if state != "" {
+		now := time.Now().UTC()
+		p.mu.Lock()
+		exp, ok := p.pendingStates[state]
+		if ok {
+			delete(p.pendingStates, state)
+		}
+		p.mu.Unlock()
+		if !ok || now.After(exp) {
+			return errors.New("invalid or expired OAuth2 state; generate a fresh login link and try again")
+		}
+	}
+
+	form := url.Values{}
+	form.Set("grant_type", "authorization_code")
+	form.Set("code", code)
+	form.Set("redirect_uri", redirectURI)
+
+	req, err := http.NewRequestWithContext(ctx, http.MethodPost, p.cfg.VolvoTokenURL, strings.NewReader(form.Encode()))
+	if err != nil {
+		return fmt.Errorf("build token exchange request: %w", err)
+	}
+	req.Header.Set("Content-Type", "application/x-www-form-urlencoded")
+	req.Header.Set("Accept", "application/json")
+	req.SetBasicAuth(p.cfg.VolvoClientID, p.cfg.VolvoClientSecret)
+
+	resp, err := p.httpClient.Do(req)
+	if err != nil {
+		return fmt.Errorf("token exchange request failed: %w", err)
+	}
+	defer resp.Body.Close()
+
+	body, err := io.ReadAll(io.LimitReader(resp.Body, 1<<20))
+	if err != nil {
+		return fmt.Errorf("read token exchange response: %w", err)
+	}
+
+	var tokenResp volvoOAuthResponse
+	_ = json.Unmarshal(body, &tokenResp)
+	if resp.StatusCode != http.StatusOK {
+		detail := strings.TrimSpace(string(body))
+		if tokenResp.Error != "" {
+			detail = tokenResp.Error
+			if tokenResp.ErrorDescription != "" {
+				detail += ": " + tokenResp.ErrorDescription
+			}
+		}
+		return fmt.Errorf("token exchange HTTP %d: %s", resp.StatusCode, detail)
+	}
+	if tokenResp.AccessToken == "" {
+		return errors.New("token exchange response missing access_token")
+	}
+
+	now := time.Now().UTC()
+	p.mu.Lock()
+	p.tokens.AccessToken = tokenResp.AccessToken
+	if tokenResp.RefreshToken != "" {
+		p.tokens.RefreshToken = tokenResp.RefreshToken
+	}
+	if tokenResp.TokenType != "" {
+		p.tokens.TokenType = tokenResp.TokenType
+	} else {
+		p.tokens.TokenType = "Bearer"
+	}
+	if tokenResp.ExpiresIn > 0 {
+		p.tokens.ExpiresAt = now.Add(time.Duration(tokenResp.ExpiresIn) * time.Second)
+	} else {
+		p.tokens.ExpiresAt = now.Add(5 * time.Minute)
+	}
+	p.tokens.UpdatedAt = now
+	p.tokens.SourceRefreshTag = "oauth-ui"
+	err = p.saveTokensLocked()
+	p.mu.Unlock()
+	if err != nil {
+		return fmt.Errorf("persist Volvo OAuth2 token: %w", err)
+	}
+
+	p.logger.Infof("volvo", "Connected Volvo account via OAuth2 setup helper (expires in %ds)", tokenResp.ExpiresIn)
+	p.TriggerPoll()
+	return nil
 }
 
 func (p *VolvoPoller) loadTokens() error {
@@ -441,19 +665,60 @@ func (p *VolvoPoller) CheckCapabilities(ctx context.Context) {
 	}
 }
 
-func (p *VolvoPoller) Run(ctx context.Context, onUpdate func(VolvoState)) {
-	p.logger.Infof("volvo", "Starting Volvo Energy API v2 poller for VIN %s (interval: %s)", p.cfg.VolvoVIN, p.cfg.VolvoPollInterval)
-	capCtx, capCancel := context.WithTimeout(ctx, 10*time.Second)
-	p.CheckCapabilities(capCtx)
-	capCancel()
+// adaptiveInterval selects the active poll interval when charging/plugged/at-home
+// and backs off to a slower idle interval when the vehicle is disconnected/parked.
+func (p *VolvoPoller) adaptiveInterval(st VolvoState, homeActive bool) (time.Duration, string) {
+	active := p.cfg.VolvoPollInterval
+	idle := defaultVolvoIdlePollInterval
+	if active > idle {
+		idle = active
+	}
+	isEngaged := homeActive ||
+		(st.Available && (st.ChargerConnectionStatus == "CONNECTED" || st.ChargingStatus == "CHARGING"))
+	if isEngaged {
+		return active, "active"
+	}
+	return idle, "idle"
+}
 
-	poll := func() {
+func (p *VolvoPoller) Run(ctx context.Context, onUpdate func(VolvoState)) {
+	p.RunAdaptive(ctx, nil, onUpdate)
+}
+
+func (p *VolvoPoller) RunAdaptive(ctx context.Context, isHomeActive func() bool, onUpdate func(VolvoState)) {
+	p.logger.Infof("volvo", "Starting Volvo Energy API v2 poller for VIN %s (active interval: %s, idle backoff: %s)",
+		p.cfg.VolvoVIN, p.cfg.VolvoPollInterval, maxDuration(defaultVolvoIdlePollInterval, p.cfg.VolvoPollInterval))
+
+	if p.cfg.VolvoVIN != "" && p.cfg.VolvoAPIKey != "" {
+		capCtx, capCancel := context.WithTimeout(ctx, 10*time.Second)
+		p.CheckCapabilities(capCtx)
+		capCancel()
+	}
+
+	var lastState VolvoState
+	lastMode := ""
+
+	poll := func() time.Duration {
+		// Skip polling cleanly until credentials & token exist (e.g. awaiting OAuth2 UI setup)
+		stStatus := p.OAuthStatus()
+		if !stStatus.Configured {
+			next := 30 * time.Second
+			return next
+		}
+
 		pollCtx, cancel := context.WithTimeout(ctx, 20*time.Second)
 		defer cancel()
 
 		st, err := p.PollOnce(pollCtx)
+		homeActive := isHomeActive != nil && isHomeActive()
+		nextInterval, mode := p.adaptiveInterval(st, homeActive)
+		st.PollMode = mode
+
 		if err != nil {
 			p.logger.Warnf("volvo", "Poll failed: %v", err)
+			nextInterval = p.cfg.VolvoPollInterval
+			mode = "active"
+			st.PollMode = mode
 		} else {
 			socText := "N/A"
 			if st.BatteryChargeLevel != nil {
@@ -471,26 +736,49 @@ func (p *VolvoPoller) Run(ctx context.Context, onUpdate func(VolvoState)) {
 			if st.EstimatedChargeMinutes != nil {
 				etaText = fmt.Sprintf("%dm", *st.EstimatedChargeMinutes)
 			}
-			p.logger.Debugf("volvo", "Poll OK: conn=%s charging=%s power=%s soc=%s target=%s eta=%s",
-				st.ChargerConnectionStatus, st.ChargingStatus, powerText, socText, targetText, etaText)
+			p.logger.Debugf("volvo", "Poll OK (%s/%s): conn=%s charging=%s power=%s soc=%s target=%s eta=%s",
+				mode, nextInterval, st.ChargerConnectionStatus, st.ChargingStatus, powerText, socText, targetText, etaText)
 		}
+
+		if mode != lastMode && lastMode != "" {
+			p.logger.Infof("volvo", "Adaptive polling switched %s -> %s (next poll in %s)", lastMode, mode, nextInterval)
+		}
+		lastMode = mode
+		lastState = st
+		_ = lastState
+
 		if onUpdate != nil {
 			onUpdate(st)
 		}
+		return nextInterval
 	}
 
-	poll()
-
-	ticker := time.NewTicker(p.cfg.VolvoPollInterval)
-	defer ticker.Stop()
+	nextDelay := poll()
+	timer := time.NewTimer(nextDelay)
+	defer timer.Stop()
 
 	for {
 		select {
 		case <-ctx.Done():
 			p.logger.Infof("volvo", "Volvo poller stopped")
 			return
-		case <-ticker.C:
-			poll()
+		case <-p.wakeCh:
+			if !timer.Stop() {
+				select {
+				case <-timer.C:
+				default:
+				}
+			}
+			timer.Reset(poll())
+		case <-timer.C:
+			timer.Reset(poll())
 		}
 	}
+}
+
+func maxDuration(a, b time.Duration) time.Duration {
+	if a >= b {
+		return a
+	}
+	return b
 }

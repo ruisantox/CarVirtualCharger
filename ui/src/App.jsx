@@ -65,6 +65,13 @@ export default function App() {
   const [victronCtrlBusy, setVictronCtrlBusy] = useState(false);
   const [victronCtrlError, setVictronCtrlError] = useState('');
   const [sessions, setSessions] = useState([]);
+  const [oauthStatus, setOauthStatus] = useState(null);
+  const [oauthRedirectUri, setOauthRedirectUri] = useState('http://localhost:8099/callback');
+  const [oauthAuthUrl, setOauthAuthUrl] = useState('');
+  const [oauthState, setOauthState] = useState('');
+  const [oauthCodeInput, setOauthCodeInput] = useState('');
+  const [oauthBusy, setOauthBusy] = useState(false);
+  const [oauthFeedback, setOauthFeedback] = useState(null);
   const [activeTab, setActiveTab] = useState(() =>
     window.location.hash === '#guide' ? 'guide' : 'dashboard'
   );
@@ -139,6 +146,26 @@ export default function App() {
     };
     fetchSessions();
     const timer = setInterval(fetchSessions, 5000);
+    return () => {
+      active = false;
+      clearInterval(timer);
+    };
+  }, []);
+
+  useEffect(() => {
+    let active = true;
+    const fetchOAuthStatus = async () => {
+      try {
+        const res = await fetch('./api/volvo/oauth/status', { cache: 'no-store' });
+        if (!res.ok) return;
+        const data = await res.json();
+        if (active && data) setOauthStatus(data);
+      } catch {
+        // ignore transient errors
+      }
+    };
+    fetchOAuthStatus();
+    const timer = setInterval(fetchOAuthStatus, 10000);
     return () => {
       active = false;
       clearInterval(timer);
@@ -327,6 +354,67 @@ export default function App() {
       setVictronCtrlError(err instanceof Error ? err.message : 'Failed to toggle Victron ESS control');
     } finally {
       setVictronCtrlBusy(false);
+    }
+  };
+
+  const handleGenerateOAuthUrl = async () => {
+    setOauthBusy(true);
+    setOauthFeedback(null);
+    try {
+      const q = new URLSearchParams({ redirect_uri: oauthRedirectUri.trim() });
+      const res = await fetch(`./api/volvo/oauth/url?${q.toString()}`, { cache: 'no-store' });
+      const payload = await res.json().catch(() => ({}));
+      if (!res.ok) {
+        throw new Error(payload.error || `HTTP ${res.status}`);
+      }
+      setOauthAuthUrl(payload.auth_url || '');
+      setOauthState(payload.state || '');
+      setOauthFeedback({
+        ok: true,
+        text: 'Login link ready. Open it, sign in with Volvo ID, then paste the redirected URL (or ?code=...) below.',
+      });
+    } catch (err) {
+      setOauthFeedback({
+        ok: false,
+        text: err instanceof Error ? err.message : 'Failed to build OAuth2 login URL',
+      });
+    } finally {
+      setOauthBusy(false);
+    }
+  };
+
+  const handleExchangeOAuthCode = async () => {
+    setOauthBusy(true);
+    setOauthFeedback(null);
+    try {
+      const res = await fetch('./api/volvo/oauth/exchange', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({
+          code: oauthCodeInput.trim(),
+          redirect_uri: oauthRedirectUri.trim(),
+          state: oauthState,
+        }),
+      });
+      const payload = await res.json().catch(() => ({}));
+      if (!res.ok) {
+        throw new Error(payload.error || `HTTP ${res.status}`);
+      }
+      if (payload.oauth) setOauthStatus(payload.oauth);
+      setOauthCodeInput('');
+      setOauthAuthUrl('');
+      setOauthState('');
+      setOauthFeedback({
+        ok: true,
+        text: 'Car (Volvo) account connected! Refresh token saved to /data/volvo_token.json.',
+      });
+    } catch (err) {
+      setOauthFeedback({
+        ok: false,
+        text: err instanceof Error ? err.message : 'Failed to exchange authorization code',
+      });
+    } finally {
+      setOauthBusy(false);
     }
   };
 
@@ -701,7 +789,10 @@ export default function App() {
                   Car state (Volvo): {telemetry.charger_connection_status || 'N/A'} /{' '}
                   {telemetry.charging_status || 'N/A'}
                 </span>
-                <span>Car poll: {formatTime(telemetry.last_volvo_poll_at)}</span>
+                <span>
+                  Car poll: {formatTime(telemetry.last_volvo_poll_at)}
+                  {telemetry.car_poll_mode ? ` (${telemetry.car_poll_mode})` : ''}
+                </span>
                 {telemetry.last_volvo_error && (
                   <span className="poll-error">{telemetry.last_volvo_error}</span>
                 )}
@@ -742,6 +833,107 @@ export default function App() {
                 )}
               </div>
             </article>
+          </section>
+
+          <section className="panel oauth-panel" aria-label="Car OAuth2 Setup Helper">
+            <div className="log-toolbar">
+              <div className="log-toolbar-left">
+                <span className="log-toolbar-title">Car Account Setup (Volvo OAuth2)</span>
+                <span
+                  className={`status-badge ${
+                    oauthStatus?.configured
+                      ? 'badge-ok'
+                      : oauthStatus?.has_client_creds
+                        ? 'badge-warn'
+                        : 'badge-muted'
+                  }`}
+                >
+                  <span className="dot" />
+                  <span>
+                    {oauthStatus?.configured
+                      ? 'Connected'
+                      : oauthStatus?.has_client_creds
+                        ? 'Login Needed'
+                        : 'Add Client ID/Secret in HA'}
+                  </span>
+                </span>
+              </div>
+              {oauthStatus?.token_expires_at && (
+                <span className="oauth-meta">
+                  Access token expires {formatTime(oauthStatus.token_expires_at)}
+                  {oauthStatus.has_refresh_token ? ' · Refresh token saved' : ''}
+                </span>
+              )}
+            </div>
+            <p className="charge-control-desc">
+              Configure <code>volvo_vin</code>, <code>volvo_api_key</code>,{' '}
+              <code>volvo_client_id</code>, and <code>volvo_client_secret</code> in Home Assistant
+              Configuration, then connect your Volvo ID right here (no curl needed).
+            </p>
+            <div className="oauth-grid">
+              <div className="oauth-field">
+                <label htmlFor="oauth-redirect-uri">Redirect URI (must match Volvo Developer Portal)</label>
+                <div className="oauth-input-row">
+                  <input
+                    id="oauth-redirect-uri"
+                    type="text"
+                    className="text-input oauth-input"
+                    value={oauthRedirectUri}
+                    onChange={(e) => setOauthRedirectUri(e.target.value)}
+                    placeholder="http://localhost:8099/callback"
+                  />
+                  <button
+                    type="button"
+                    className="btn btn-sm"
+                    onClick={handleGenerateOAuthUrl}
+                    disabled={oauthBusy || !oauthStatus?.has_client_creds}
+                  >
+                    Generate Login Link
+                  </button>
+                </div>
+              </div>
+              {oauthAuthUrl && (
+                <div className="oauth-link-row">
+                  <a
+                    href={oauthAuthUrl}
+                    target="_blank"
+                    rel="noreferrer"
+                    className="btn btn-sm btn-ctrl-on"
+                  >
+                    Open Volvo Login ↗
+                  </a>
+                  <span className="oauth-meta">
+                    After signing in, copy the full URL from your browser address bar and paste it below.
+                  </span>
+                </div>
+              )}
+              <div className="oauth-field">
+                <label htmlFor="oauth-code-input">Redirected Callback URL or Authorization Code</label>
+                <div className="oauth-input-row">
+                  <input
+                    id="oauth-code-input"
+                    type="text"
+                    className="text-input oauth-input"
+                    value={oauthCodeInput}
+                    onChange={(e) => setOauthCodeInput(e.target.value)}
+                    placeholder="Paste http://localhost:8099/callback?code=...&state=..."
+                  />
+                  <button
+                    type="button"
+                    className="btn btn-sm btn-charge-active"
+                    onClick={handleExchangeOAuthCode}
+                    disabled={oauthBusy || !oauthCodeInput.trim() || !oauthStatus?.has_client_creds}
+                  >
+                    {oauthBusy ? 'Connecting…' : 'Connect Car Account'}
+                  </button>
+                </div>
+              </div>
+              {oauthFeedback && (
+                <div className={`pair-feedback ${oauthFeedback.ok ? 'pair-feedback-ok' : 'pair-feedback-err'}`}>
+                  {oauthFeedback.text}
+                </div>
+              )}
+            </div>
           </section>
 
           <section className="panel sessions-panel" aria-label="Charging Sessions">

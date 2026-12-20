@@ -517,6 +517,54 @@ body {
   margin-top: 8px;
 }
 
+.oauth-panel {
+  padding: 16px 18px;
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+}
+
+.oauth-grid {
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+}
+
+.oauth-field {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+}
+
+.oauth-field label {
+  font-size: 12px;
+  color: var(--text-secondary);
+}
+
+.oauth-input-row {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 8px;
+  align-items: center;
+}
+
+.oauth-input {
+  flex: 1 1 260px;
+  min-width: 0;
+}
+
+.oauth-link-row {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 10px;
+}
+
+.oauth-meta {
+  font-size: 12px;
+  color: var(--text-secondary);
+}
+
 /* Telemetry Grid */
 .telemetry-grid {
   display: grid;

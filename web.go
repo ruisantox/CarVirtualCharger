@@ -27,6 +27,19 @@ type WebServer struct {
 	chargeFunc         func(active bool) BridgeTelemetry
 	victronControlFunc func(enabled bool) BridgeTelemetry
 	sessionsFunc       func() []ChargingSession
+	volvoOAuthStatusFn func() VolvoOAuthStatus
+	volvoOAuthURLFn    func(redirectURI string) (string, string, error)
+	volvoOAuthExchFn   func(ctx context.Context, code, redirectURI, state string) error
+}
+
+func (ws *WebServer) SetVolvoOAuthHandlers(
+	statusFn func() VolvoOAuthStatus,
+	urlFn func(redirectURI string) (string, string, error),
+	exchangeFn func(ctx context.Context, code, redirectURI, state string) error,
+) {
+	ws.volvoOAuthStatusFn = statusFn
+	ws.volvoOAuthURLFn = urlFn
+	ws.volvoOAuthExchFn = exchangeFn
 }
 
 func (ws *WebServer) SetPairHandler(fn func(ski, name string) error) {
@@ -67,6 +80,9 @@ func NewWebServer(cfg Config, logger *RingLogger, state *AppState) (*WebServer, 
 	mux.HandleFunc("POST /api/charge", ws.handleCharge)
 	mux.HandleFunc("POST /api/control/victron", ws.handleVictronControl)
 	mux.HandleFunc("GET /api/sessions", ws.handleSessions)
+	mux.HandleFunc("GET /api/volvo/oauth/status", ws.handleVolvoOAuthStatus)
+	mux.HandleFunc("GET /api/volvo/oauth/url", ws.handleVolvoOAuthURL)
+	mux.HandleFunc("POST /api/volvo/oauth/exchange", ws.handleVolvoOAuthExchange)
 	mux.Handle("/", ws.handleStatic())
 
 	ws.server = &http.Server{
@@ -195,6 +211,65 @@ func (ws *WebServer) handleSessions(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	writeJSON(w, http.StatusOK, ws.sessionsFunc())
+}
+
+func (ws *WebServer) handleVolvoOAuthStatus(w http.ResponseWriter, r *http.Request) {
+	if ws.volvoOAuthStatusFn == nil {
+		writeJSON(w, http.StatusOK, VolvoOAuthStatus{
+			AuthEndpoint: "https://auth.volvocars.com/realms/volvocars/protocol/openid-connect/auth",
+			Scopes:       defaultVolvoOAuthScopes,
+		})
+		return
+	}
+	writeJSON(w, http.StatusOK, ws.volvoOAuthStatusFn())
+}
+
+func (ws *WebServer) handleVolvoOAuthURL(w http.ResponseWriter, r *http.Request) {
+	if ws.volvoOAuthURLFn == nil {
+		writeJSON(w, http.StatusServiceUnavailable, map[string]string{"error": "Volvo OAuth2 helper unavailable (set volvo_client_id and volvo_client_secret first)"})
+		return
+	}
+	redirectURI := strings.TrimSpace(r.URL.Query().Get("redirect_uri"))
+	authURL, state, err := ws.volvoOAuthURLFn(redirectURI)
+	if err != nil {
+		writeJSON(w, http.StatusBadRequest, map[string]string{"error": err.Error()})
+		return
+	}
+	writeJSON(w, http.StatusOK, map[string]string{
+		"auth_url": authURL,
+		"state":    state,
+	})
+}
+
+func (ws *WebServer) handleVolvoOAuthExchange(w http.ResponseWriter, r *http.Request) {
+	if ws.volvoOAuthExchFn == nil {
+		writeJSON(w, http.StatusServiceUnavailable, map[string]string{"error": "Volvo OAuth2 helper unavailable (set volvo_client_id and volvo_client_secret first)"})
+		return
+	}
+	var req struct {
+		Code        string `json:"code"`
+		RedirectURI string `json:"redirect_uri"`
+		State       string `json:"state"`
+	}
+	if err := json.NewDecoder(http.MaxBytesReader(w, r.Body, 8192)).Decode(&req); err != nil {
+		writeJSON(w, http.StatusBadRequest, map[string]string{"error": "invalid JSON body"})
+		return
+	}
+	ctx, cancel := context.WithTimeout(r.Context(), 20*time.Second)
+	defer cancel()
+	if err := ws.volvoOAuthExchFn(ctx, req.Code, req.RedirectURI, req.State); err != nil {
+		ws.logger.Warnf("volvo", "OAuth2 code exchange failed: %v", err)
+		writeJSON(w, http.StatusBadRequest, map[string]string{"error": err.Error()})
+		return
+	}
+	status := VolvoOAuthStatus{}
+	if ws.volvoOAuthStatusFn != nil {
+		status = ws.volvoOAuthStatusFn()
+	}
+	writeJSON(w, http.StatusOK, map[string]any{
+		"status": "connected",
+		"oauth":  status,
+	})
 }
 
 func (ws *WebServer) handleStatus(w http.ResponseWriter, r *http.Request) {

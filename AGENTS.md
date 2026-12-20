@@ -18,6 +18,7 @@ Read this entire file before editing code in `CarVirtualCharger`. It documents s
 8. **Never add `map: - data:rw` to `config.yaml`:** HAOS Supervisor mounts `/data` automatically and rejects `data` inside `map:`.
 9. **Never commit or print secrets or runtime files:** Keep `data/`, `.env`, `ui/node_modules/`, `ui/dist/`, and compiled binaries untracked (`.gitignore` handles these). Keep `ui/package-lock.json` tracked (`Dockerfile` runs `npm ci`).
 10. **Run the full verification checklist (Section 6) before finishing** any code change.
+11. **Core product vision — strictly EEBUS ↔ Car Web APIs:** PowerFlowCharger connects a **Victron GX (EEBUS)** directly to **Car Web APIs** (currently **Volvo Energy API v2**). Do **not** assume or require smart wallbox hardware control. In UI and user-facing docs, refer to the vehicle integration as **Car** (with **Volvo** as the current specialization) and keep Shelly references hidden until explicitly requested.
 
 ---
 
@@ -28,9 +29,10 @@ Read this entire file before editing code in `CarVirtualCharger`. It documents s
 | `main.go` | Process entrypoint, telemetry fusion state machine, graceful shutdown | `AppState`, `EEBUSStatus`, `BridgeTelemetry`, `StatusSnapshot`, `NewAppState`, `SetEEBUSIdentity`, `recomputeLocked`, `main` |
 | `config.go` | Env var + `/data/options.json` config loading and validation | `Config`, `LoadConfig`, `Validate`, `VolvoTokenFile`, `VolvoConfigured`, `ShellyConfigured` |
 | `eebus.go` | Phase 1 EEBUS virtual EVSE, persistent ECDSA P-256 cert, mDNS `_ship._tcp`, SPINE entities/use cases, SHIP callbacks | `EEBUSBridge`, `PeerInfo`, `DiscoveredService`, `FormatSKI`, `writeFileAtomic`, `loadOrCreateEEBUSCertificate`, `NewEEBUSBridge`, `ApplyTelemetry`, `AllowWaitingForTrust` |
-| `volvo.go` | Phase 2 Volvo Energy API v2 poller with OAuth2 refresh-token rotation & atomic token persistence | `VolvoState`, `volvoTokenFile`, `VolvoPoller`, `NewVolvoPoller`, `PollOnce`, `Run` |
-| `shelly.go` | Phase 3 Shelly Pro 3EM local RPC poller (3-phase & single-phase) | `ShellyState`, `ShellyPoller`, `NewShellyPoller`, `PollOnce`, `Run` |
-| `web.go` | Embedded UI static server + JSON/SSE HTTP API on `tcp4 0.0.0.0:<WEB_PORT>` | `embeddedUIFS`, `WebServer`, `NewWebServer`, `Start`, `handleHealth`, `handleStatus`, `handleLogs`, `handleLogsStream` |
+| `volvo.go` | Phase 2 Volvo Energy API v2 poller with adaptive polling, OAuth2 setup helper & token rotation | `VolvoState`, `VolvoOAuthStatus`, `volvoTokenFile`, `VolvoPoller`, `CarController`, `NewVolvoPoller`, `BuildOAuthAuthURL`, `ExchangeOAuthCode`, `PollOnce`, `Run` |
+| `sessions.go` | Persistent charging session store (`/data/sessions.json`) and control state (`/data/control_state.json`) | `ChargingSession`, `SessionStore`, `ControlState`, `loadControlState`, `saveControlState` |
+| `shelly.go` | Legacy/optional Phase 3 Shelly Pro 3EM local RPC poller (code retained, hidden from UI & docs) | `ShellyState`, `ShellyPoller`, `NewShellyPoller`, `PollOnce`, `Run` |
+| `web.go` | Embedded UI static server + JSON/SSE HTTP API on `tcp4 0.0.0.0:<WEB_PORT>` | `embeddedUIFS`, `WebServer`, `NewWebServer`, `Start`, `handleHealth`, `handleStatus`, `handlePair`, `handleCharge`, `handleVictronControl`, `handleSessions`, `handleVolvoOAuth*` |
 | `logger.go` | 200-entry ring buffer logger, SSE pub/sub, `ship-go` logging adapter | `MaxLogBufferSize`, `LogLevel`, `LogEntry`, `RingLogger`, `EEBUSLogger` |
 | `bridge_test.go` | Unit/integration tests (cert persistence, EEBUS setup/SPINE, Volvo rotation + 401 retry, Shelly 3p/1p, fusion filter, HTTP/SSE, `options.json`) | `testBaseConfig`, 7 `Test*` functions |
 | `ui/src/App.jsx` | React single-page app with `#dashboard` & `#guide` tabs, polling `./api/status` (2s), SSE `./api/logs/stream` | `App` |

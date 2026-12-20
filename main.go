@@ -12,7 +12,7 @@ import (
 	"github.com/enbility/spine-go/model"
 )
 
-const appVersion = "1.3.0"
+const appVersion = "1.4.0"
 
 type ServiceMeta struct {
 	Name          string    `json:"name"`
@@ -86,6 +86,7 @@ type BridgeTelemetry struct {
 	LastVictronCommandNote  string                                  `json:"last_victron_command_note"`
 	LastVolvoPollAt         *time.Time                              `json:"last_volvo_poll_at"`
 	LastVolvoError          string                                  `json:"last_volvo_error"`
+	CarPollMode             string                                  `json:"car_poll_mode"`
 	LastShellyPollAt        *time.Time                              `json:"last_shelly_poll_at"`
 	LastShellyError         string                                  `json:"last_shelly_error"`
 }
@@ -475,6 +476,7 @@ func (s *AppState) recomputeLocked() BridgeTelemetry {
 		}
 		t.LastVolvoPollAt = s.volvoState.LastPollAt
 		t.LastVolvoError = s.volvoState.LastError
+		t.CarPollMode = s.volvoState.PollMode
 	}
 
 	if shellyEnabled {
@@ -670,14 +672,43 @@ func main() {
 		bridge.Shutdown()
 		os.Exit(1)
 	}
+	// Initialize VolvoPoller whenever client creds exist OR Volvo is enabled,
+	// so the interactive OAuth2 setup helper works even before volvo_token.json exists.
+	var volvoPoller *VolvoPoller
+	if cfg.EnableVolvo || (cfg.VolvoClientID != "" && cfg.VolvoClientSecret != "") {
+		var vpErr error
+		volvoPoller, vpErr = NewVolvoPoller(cfg, logger, nil)
+		if vpErr != nil {
+			logger.Errorf("volvo", "Failed to initialize Volvo poller: %v", vpErr)
+		}
+	}
+
 	webServer.SetPairHandler(bridge.PairRemoteService)
 	webServer.SetSessionsHandler(sessionStore.List)
+	if volvoPoller != nil {
+		webServer.SetVolvoOAuthHandlers(
+			volvoPoller.OAuthStatus,
+			volvoPoller.BuildOAuthAuthURL,
+			func(ctx context.Context, code, redirectURI, stateNonce string) error {
+				if err := volvoPoller.ExchangeOAuthCode(ctx, code, redirectURI, stateNonce); err != nil {
+					return err
+				}
+				if cfg.EnableVolvo && cfg.VolvoVIN != "" && cfg.VolvoAPIKey != "" {
+					state.SetPhase2Status(true, true, "starting", "OAuth2 token saved; polling Car API (Volvo)")
+				}
+				return nil
+			},
+		)
+	}
 	webServer.SetChargeHandler(func(active bool) BridgeTelemetry {
 		t := state.SetManualHomeCharge(active)
 		if err := saveControlState(cfg.DataDir, state.ControlState()); err != nil {
 			logger.Warnf("core", "Failed to save control state: %v", err)
 		}
 		pushTelemetry(t)
+		if active && volvoPoller != nil {
+			volvoPoller.TriggerPoll()
+		}
 		logger.Infof("core", "Manual home charging session set to %v", active)
 		return t
 	})
@@ -719,29 +750,42 @@ func main() {
 
 	var wg sync.WaitGroup
 
-	// Phase 2: Optional Volvo Energy API v2
-	if volvoOK, volvoReason := cfg.VolvoConfigured(); !cfg.EnableVolvo {
-		logger.Infof("volvo", "Phase 2 Volvo module disabled (ENABLE_VOLVO=false)")
-		state.SetPhase2Status(false, false, "disabled", volvoReason)
+	// Phase 2: Optional Car API (Volvo Energy API v2) with adaptive polling
+	if !cfg.EnableVolvo {
+		logger.Infof("volvo", "Phase 2 Car (Volvo) module disabled (ENABLE_VOLVO=false)")
+		state.SetPhase2Status(false, false, "disabled", "disabled (ENABLE_VOLVO=false)")
+	} else if volvoPoller == nil {
+		state.SetPhase2Status(true, false, "error", "Failed to initialize Volvo poller")
+	} else if volvoOK, volvoReason := cfg.VolvoConfigured(); !volvoOK && cfg.VolvoVIN != "" && cfg.VolvoAPIKey != "" && cfg.VolvoClientID != "" && cfg.VolvoClientSecret != "" {
+		logger.Infof("volvo", "Phase 2 Car (Volvo) waiting for OAuth2 login in Web UI (no refresh token yet)")
+		state.SetPhase2Status(true, true, "unconfigured", "Complete OAuth2 login in the Web UI (or set volvo_refresh_token)")
+		wg.Add(1)
+		go func() {
+			defer wg.Done()
+			volvoPoller.RunAdaptive(ctx, func() bool {
+				t := state.CurrentTelemetry()
+				return t.HomeChargingActive || t.ManualHomeCharge
+			}, func(st VolvoState) {
+				t := state.UpdateVolvo(st)
+				pushTelemetry(t)
+			})
+		}()
 	} else if !volvoOK {
-		logger.Warnf("volvo", "Phase 2 Volvo module enabled but unconfigured (%s); degrading gracefully", volvoReason)
+		logger.Warnf("volvo", "Phase 2 Car (Volvo) module enabled but unconfigured (%s); degrading gracefully", volvoReason)
 		state.SetPhase2Status(true, false, "unconfigured", volvoReason)
 	} else {
-		volvoPoller, err := NewVolvoPoller(cfg, logger, nil)
-		if err != nil {
-			logger.Errorf("volvo", "Failed to initialize Volvo poller: %v", err)
-			state.SetPhase2Status(true, true, "error", err.Error())
-		} else {
-			state.SetPhase2Status(true, true, "starting", "Starting Volvo poller")
-			wg.Add(1)
-			go func() {
-				defer wg.Done()
-				volvoPoller.Run(ctx, func(st VolvoState) {
-					t := state.UpdateVolvo(st)
-					pushTelemetry(t)
-				})
-			}()
-		}
+		state.SetPhase2Status(true, true, "starting", "Starting Volvo poller")
+		wg.Add(1)
+		go func() {
+			defer wg.Done()
+			volvoPoller.RunAdaptive(ctx, func() bool {
+				t := state.CurrentTelemetry()
+				return t.HomeChargingActive || t.ManualHomeCharge
+			}, func(st VolvoState) {
+				t := state.UpdateVolvo(st)
+				pushTelemetry(t)
+			})
+		}()
 	}
 
 	// Phase 3: Optional Shelly Pro 3EM

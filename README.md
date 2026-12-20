@@ -160,6 +160,7 @@ The Go server listens on `http://0.0.0.0:8099` (IPv4 `tcp4`) and serves both the
 ### Web UI Tabs
 - **Dashboard** (`#dashboard`): Victron GX device-name callout (`Copy Name`), formatted SKI (`Copy SKI`), pairing status badge, discovered mDNS devices with **Pair / Connect**, the manual **Charge** button for starting/stopping home charging sessions, 4 telemetry cards (Power, Energy Counter, Car Connection, Car Battery SoC), and a live auto-scrolling log console with level/module/search filters.
 - **How It Works & Pairing Guide** (`#guide`): Live Victron GX identity readout, 4-step pairing walkthrough, pipeline diagram, home charging session workflow, `/data` file table, and deployment notes.
+- **Car (Volvo) OAuth2 & Adaptive Polling:** Interactive OAuth2 Setup Helper right inside the Dashboard UI (`Open Volvo Login` → paste callback URL → `Connect Car Account`), plus adaptive polling (`60s` active when plugged/charging/at-home, `5m` idle backoff when disconnected/parked).
 
 ### API Endpoints
 | Endpoint | Description |
@@ -170,6 +171,9 @@ The Go server listens on `http://0.0.0.0:8099` (IPv4 `tcp4`) and serves both the
 | `POST /api/charge` | Starts or stops a manual home charging session (`{"active":true|false}`). |
 | `POST /api/control/victron` | Enables or disables Victron ESS load control handling (`{"enabled":true|false}`). |
 | `GET /api/sessions` | Returns persisted charging sessions from `/data/sessions.json` (newest first). |
+| `GET /api/volvo/oauth/status` | Returns safe Car (Volvo) OAuth2 status metadata (no secrets). |
+| `GET /api/volvo/oauth/url?redirect_uri=...` | Generates a Volvo Keycloak authorization URL with CSRF `state`. |
+| `POST /api/volvo/oauth/exchange` | Exchanges a pasted callback URL or authorization `code` and saves `/data/volvo_token.json`. |
 | `GET /api/logs?limit=200&level=ALL&module=ALL` | Returns up to the last 200 structured log entries from the in-memory ring buffer. |
 | `GET /api/logs/stream?level=ALL&module=ALL` | Server-Sent Events (`event: log`) live stream with 20s `: ping` keep-alives. |
 

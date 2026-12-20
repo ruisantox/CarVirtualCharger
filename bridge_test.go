@@ -717,3 +717,75 @@ func TestConfigOptionsJSONFallback(t *testing.T) {
 		t.Fatalf("expected env override on SHELLY_IP and single phase from options.json: %+v", cfg)
 	}
 }
+
+func TestVolvoAdaptivePollingAndOAuthHelper(t *testing.T) {
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.URL.Path != "/token" {
+			http.NotFound(w, r)
+			return
+		}
+		if err := r.ParseForm(); err != nil {
+			http.Error(w, "bad form", http.StatusBadRequest)
+			return
+		}
+		if r.Form.Get("grant_type") != "authorization_code" || r.Form.Get("code") != "auth-code-123" {
+			http.Error(w, "unexpected grant or code", http.StatusBadRequest)
+			return
+		}
+		w.Header().Set("Content-Type", "application/json")
+		_, _ = w.Write([]byte(`{
+			"access_token": "oauth-access-1",
+			"refresh_token": "oauth-refresh-1",
+			"token_type": "Bearer",
+			"expires_in": 3600
+		}`))
+	}))
+	defer srv.Close()
+
+	cfg := testBaseConfig(t)
+	cfg.EnableVolvo = true
+	cfg.VolvoVIN = "YV1TESTVIN0000002"
+	cfg.VolvoAPIKey = "vcc-key"
+	cfg.VolvoClientID = "cid"
+	cfg.VolvoClientSecret = "csec"
+	cfg.VolvoTokenURL = srv.URL + "/token"
+	cfg.VolvoPollInterval = 60 * time.Second
+
+	logger := NewRingLogger(LevelInfo)
+	logger.SetOutput(io.Discard)
+	poller, err := NewVolvoPoller(cfg, logger, srv.Client())
+	if err != nil {
+		t.Fatalf("NewVolvoPoller failed: %v", err)
+	}
+
+	// Adaptive polling checks
+	dIdle, modeIdle := poller.adaptiveInterval(VolvoState{Available: true, ChargerConnectionStatus: "DISCONNECTED"}, false)
+	if modeIdle != "idle" || dIdle != defaultVolvoIdlePollInterval {
+		t.Fatalf("expected idle/%s, got %s/%s", defaultVolvoIdlePollInterval, modeIdle, dIdle)
+	}
+	dActive, modeActive := poller.adaptiveInterval(VolvoState{Available: true, ChargerConnectionStatus: "CONNECTED"}, false)
+	if modeActive != "active" || dActive != 60*time.Second {
+		t.Fatalf("expected active/60s, got %s/%s", modeActive, dActive)
+	}
+	dManual, modeManual := poller.adaptiveInterval(VolvoState{}, true)
+	if modeManual != "active" || dManual != 60*time.Second {
+		t.Fatalf("expected active/60s during manual home charge, got %s/%s", modeManual, dManual)
+	}
+
+	// OAuth2 URL generation + code exchange via full pasted callback URL
+	authURL, state, err := poller.BuildOAuthAuthURL("http://localhost:8099/callback")
+	if err != nil {
+		t.Fatalf("BuildOAuthAuthURL failed: %v", err)
+	}
+	if !strings.Contains(authURL, "client_id=cid") || !strings.Contains(authURL, "energy%3Astate%3Aread") || state == "" {
+		t.Fatalf("unexpected authURL=%q state=%q", authURL, state)
+	}
+	pasted := "http://localhost:8099/callback?code=auth-code-123&state=" + state
+	if err := poller.ExchangeOAuthCode(context.Background(), pasted, "http://localhost:8099/callback", ""); err != nil {
+		t.Fatalf("ExchangeOAuthCode failed: %v", err)
+	}
+	st := poller.OAuthStatus()
+	if !st.Configured || !st.HasRefreshToken || !st.HasAccessToken {
+		t.Fatalf("expected configured OAuth status after exchange, got %+v", st)
+	}
+}
