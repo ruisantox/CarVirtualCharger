@@ -259,13 +259,13 @@ func TestVolvoTokenRotationAndEnergyState(t *testing.T) {
 			w.Header().Set("Content-Type", "application/json")
 			_, _ = w.Write([]byte(`{
 				"chargerConnectionStatus": {"status": "OK", "value": "CONNECTED", "updatedAt": "2026-12-18T17:00:00Z"},
-				"chargingStatus": {"status": "OK", "value": "CHARGING", "updatedAt": "2026-12-18T17:00:00Z"},
+				"chargingSystemStatus": {"status": "OK", "value": "CHARGING", "updatedAt": "2026-12-18T17:00:00Z"},
 				"chargingType": {"status": "OK", "value": "AC", "updatedAt": "2026-12-18T17:00:00Z"},
 				"batteryChargeLevel": {"status": "OK", "value": 78.5, "unit": "percentage", "updatedAt": "2026-12-18T17:00:00Z"},
-				"electricRange": {"status": "OK", "value": 310, "unit": "km", "updatedAt": "2026-12-18T17:00:00Z"},
-				"chargingPower": {"status": "OK", "value": 11040, "unit": "W", "updatedAt": "2026-12-18T17:00:00Z"},
-				"targetBatteryChargeLevel": {"status": "OK", "value": 90, "unit": "%", "updatedAt": "2026-12-18T17:00:00Z"},
-				"estimatedChargingTimeToTargetBatteryChargeLevel": {"status": "OK", "value": 45, "unit": "MINUTES", "updatedAt": "2026-12-18T17:00:00Z"}
+				"electricRange": {"status": "OK", "value": 310.0, "unit": "km", "updatedAt": "2026-12-18T17:00:00Z"},
+				"chargingPower": {"status": "OK", "value": 11040.0, "unit": "W", "updatedAt": "2026-12-18T17:00:00Z"},
+				"targetBatteryChargeLevel": {"status": "OK", "value": 90.0, "unit": "%", "updatedAt": "2026-12-18T17:00:00Z"},
+				"estimatedChargingTimeToTargetBatteryChargeLevel": {"status": "OK", "value": 45.0, "unit": "MINUTES", "updatedAt": "2026-12-18T17:00:00Z"}
 			}`))
 
 		default:

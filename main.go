@@ -12,7 +12,7 @@ import (
 	"github.com/enbility/spine-go/model"
 )
 
-const appVersion = "1.6.0"
+const appVersion = "1.6.1"
 
 type ServiceMeta struct {
 	Name          string    `json:"name"`

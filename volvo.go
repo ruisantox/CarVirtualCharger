@@ -10,6 +10,7 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"math"
 	"net/http"
 	"net/url"
 	"os"
@@ -98,14 +99,16 @@ type volvoOAuthResponse struct {
 
 type volvoEnergyStateResponse struct {
 	BatteryChargeLevel      *volvoFloatResource  `json:"batteryChargeLevel"`
-	ElectricRange           *volvoIntResource    `json:"electricRange"`
+	ElectricRange           *volvoFloatResource  `json:"electricRange"`
 	ChargerConnectionStatus *volvoStringResource `json:"chargerConnectionStatus"`
 	ChargingStatus          *volvoStringResource `json:"chargingStatus"`
+	ChargingSystemStatus    *volvoStringResource `json:"chargingSystemStatus"`
+	ChargerPowerStatus      *volvoStringResource `json:"chargerPowerStatus"`
 	ChargingType            *volvoStringResource `json:"chargingType"`
 	ChargingPower           *volvoFloatResource  `json:"chargingPower"`
-	TargetBatteryLevel      *volvoIntResource    `json:"targetBatteryChargeLevel"`
-	EstimatedChargingTime   *volvoIntResource    `json:"estimatedChargingTimeToTargetBatteryChargeLevel"`
-	ChargingCurrentLimit    *volvoIntResource    `json:"chargingCurrentLimit"`
+	TargetBatteryLevel      *volvoFloatResource  `json:"targetBatteryChargeLevel"`
+	EstimatedChargingTime   *volvoFloatResource  `json:"estimatedChargingTimeToTargetBatteryChargeLevel"`
+	ChargingCurrentLimit    *volvoFloatResource  `json:"chargingCurrentLimit"`
 }
 
 type volvoFloatResource struct {
@@ -662,6 +665,16 @@ func (p *VolvoPoller) PollOnce(ctx context.Context) (VolvoState, error) {
 	if r := parsed.ChargingStatus; r != nil && (r.Status == "" || strings.EqualFold(r.Status, "OK")) && r.Value != nil {
 		state.ChargingStatus = strings.ToUpper(strings.TrimSpace(*r.Value))
 	}
+	if state.ChargingStatus == "" {
+		if r := parsed.ChargingSystemStatus; r != nil && (r.Status == "" || strings.EqualFold(r.Status, "OK")) && r.Value != nil {
+			state.ChargingStatus = strings.ToUpper(strings.TrimSpace(*r.Value))
+		}
+	}
+	if state.ChargingStatus == "" {
+		if r := parsed.ChargerPowerStatus; r != nil && (r.Status == "" || strings.EqualFold(r.Status, "OK")) && r.Value != nil {
+			state.ChargingStatus = strings.ToUpper(strings.TrimSpace(*r.Value))
+		}
+	}
 	if r := parsed.ChargingType; r != nil && (r.Status == "" || strings.EqualFold(r.Status, "OK")) && r.Value != nil {
 		state.ChargingType = strings.ToUpper(strings.TrimSpace(*r.Value))
 	}
@@ -670,7 +683,7 @@ func (p *VolvoPoller) PollOnce(ctx context.Context) (VolvoState, error) {
 		state.BatteryChargeLevel = &val
 	}
 	if r := parsed.ElectricRange; r != nil && (r.Status == "" || strings.EqualFold(r.Status, "OK")) && r.Value != nil {
-		val := *r.Value
+		val := int(math.Round(*r.Value))
 		state.ElectricRangeKm = &val
 	}
 	if r := parsed.ChargingPower; r != nil && (r.Status == "" || strings.EqualFold(r.Status, "OK")) && r.Value != nil {
@@ -678,17 +691,18 @@ func (p *VolvoPoller) PollOnce(ctx context.Context) (VolvoState, error) {
 		state.ChargingPowerW = &val
 	}
 	if r := parsed.TargetBatteryLevel; r != nil && (r.Status == "" || strings.EqualFold(r.Status, "OK")) && r.Value != nil {
-		val := *r.Value
+		val := int(math.Round(*r.Value))
 		state.TargetSocPercent = &val
 	}
 	if r := parsed.EstimatedChargingTime; r != nil && (r.Status == "" || strings.EqualFold(r.Status, "OK")) && r.Value != nil {
-		val := *r.Value
+		val := int(math.Round(*r.Value))
 		state.EstimatedChargeMinutes = &val
 	}
 	if r := parsed.ChargingCurrentLimit; r != nil && (r.Status == "" || strings.EqualFold(r.Status, "OK")) && r.Value != nil {
-		val := *r.Value
+		val := int(math.Round(*r.Value))
 		state.ChargingCurrentLimitA = &val
 	}
+	p.logger.Debugf("volvo", "Raw energy state: %s", strings.TrimSpace(string(body)))
 
 	p.mu.Lock()
 	if !p.tokens.ExpiresAt.IsZero() {
