@@ -23,7 +23,6 @@ import (
 	shipapi "github.com/enbility/ship-go/api"
 	"github.com/enbility/ship-go/cert"
 	"github.com/enbility/ship-go/mdns"
-	spineapi "github.com/enbility/spine-go/api"
 	"github.com/enbility/spine-go/model"
 	"github.com/enbility/spine-go/spine"
 	"github.com/enbility/spine-go/util"
@@ -69,14 +68,9 @@ type EEBUSBridge struct {
 	evseDiagnosis *server.DeviceDiagnosis
 	ucMPC         *mpc.MPC
 
-	evDiagnosis         *server.DeviceDiagnosis
-	evMeasurement       *server.Measurement
-	evEC                *server.ElectricalConnection
-	evECID              *model.ElectricalConnectionIdType
-	evPowerLimitParamID *model.ElectricalConnectionParameterIdType
-	evEntity            *spine.EntityLocal
-	lastEVConnected     *bool
-	onLimitCommand      func(limitW *float64, limitA *float64, active bool)
+	evDiagnosis   *server.DeviceDiagnosis
+	evMeasurement *server.Measurement
+	onLimitCommand func(limitW *float64, limitA *float64, active bool)
 
 	evPowerIDs   map[model.ElectricalConnectionPhaseNameType]*model.MeasurementIdType
 	evCurrentIDs map[model.ElectricalConnectionPhaseNameType]*model.MeasurementIdType
@@ -674,7 +668,6 @@ func (b *EEBUSBridge) setupEVEntity() error {
 	if err != nil {
 		return err
 	}
-	b.evEC = evEC
 	evMeas, err := server.NewMeasurement(evEntity)
 	if err != nil {
 		return err
@@ -693,7 +686,6 @@ func (b *EEBUSBridge) setupEVEntity() error {
 	if err != nil {
 		return err
 	}
-	b.evECID = ecID
 
 	// EVCC Scenario 6 power limits parameter + permitted value set
 	powerLimitParamID := evEC.AddParameterDescription(model.ElectricalConnectionParameterDescriptionDataType{
@@ -704,7 +696,6 @@ func (b *EEBUSBridge) setupEVEntity() error {
 	if powerLimitParamID == nil {
 		return errors.New("could not add EV power limit parameter description")
 	}
-	b.evPowerLimitParamID = powerLimitParamID
 	if err := evEC.UpdatePermittedValueSetForIds([]eebusapi.ElectricalConnectionPermittedValueSetForID{
 		{
 			ElectricalConnectionId: *ecID,
@@ -815,7 +806,9 @@ func (b *EEBUSBridge) setupEVEntity() error {
 		nil,
 	)
 
-	// Register EV Use Cases (EVCC, EVCEM, EVSOC, OPEV, OSCEV)
+	// Register proven EV Use Cases (EVCC, EVCEM, EVSOC) so Victron GX always
+	// displays the charger reliably. (Avoid unlinked OSCEV/LoadControl descriptors
+	// that can cause Venus OS to hide the EVSE device.)
 	evEntity.AddUseCaseSupport(
 		model.UseCaseActorTypeEV,
 		model.UseCaseNameTypeEVCommissioningAndConfiguration,
@@ -840,76 +833,6 @@ func (b *EEBUSBridge) setupEVEntity() error {
 		true,
 		[]model.UseCaseScenarioSupportType{1},
 	)
-
-	// 6. LoadControl server feature on EV (lets Victron GX / ESS send charge limits)
-	lcFeature := evEntity.GetOrAddFeature(model.FeatureTypeTypeLoadControl, model.RoleTypeServer)
-	if lcFeature != nil {
-		lcFeature.AddFunctionType(model.FunctionTypeLoadControlLimitDescriptionListData, true, false)
-		lcFeature.AddFunctionType(model.FunctionTypeLoadControlLimitConstraintsListData, true, false)
-		lcFeature.AddFunctionType(model.FunctionTypeLoadControlLimitListData, true, true)
-		lcFeature.SetData(model.FunctionTypeLoadControlLimitDescriptionListData, &model.LoadControlLimitDescriptionListDataType{
-			LoadControlLimitDescriptionData: []model.LoadControlLimitDescriptionDataType{
-				{
-					LimitId:        util.Ptr(model.LoadControlLimitIdType(1)),
-					LimitType:      util.Ptr(model.LoadControlLimitTypeTypeSignDependentAbsValueLimit),
-					LimitCategory:  util.Ptr(model.LoadControlCategoryTypeRecommendation),
-					LimitDirection: util.Ptr(model.EnergyDirectionTypeConsume),
-					Unit:           util.Ptr(model.UnitOfMeasurementTypeW),
-					ScopeType:      util.Ptr(model.ScopeTypeTypeACPowerTotal),
-				},
-			},
-		})
-		lcFeature.SetData(model.FunctionTypeLoadControlLimitConstraintsListData, &model.LoadControlLimitConstraintsListDataType{
-			LoadControlLimitConstraintsData: []model.LoadControlLimitConstraintsDataType{
-				{
-					LimitId:       util.Ptr(model.LoadControlLimitIdType(1)),
-					ValueRangeMin: model.NewScaledNumberType(0),
-					ValueRangeMax: model.NewScaledNumberType(b.cfg.EEBUSMaxPowerW),
-					ValueStepSize: model.NewScaledNumberType(1),
-				},
-			},
-		})
-		lcFeature.SetData(model.FunctionTypeLoadControlLimitListData, &model.LoadControlLimitListDataType{
-			LoadControlLimitData: []model.LoadControlLimitDataType{
-				{
-					LimitId:       util.Ptr(model.LoadControlLimitIdType(1)),
-					IsLimitActive: util.Ptr(false),
-					Value:         model.NewScaledNumberType(b.cfg.EEBUSMaxPowerW),
-				},
-			},
-		})
-		_ = lcFeature.AddWriteApprovalCallback(func(msg *spineapi.Message) {
-			lcFeature.ApproveOrDenyWrite(msg, model.ErrorType{ErrorNumber: model.ErrorNumberTypeNoError})
-			if msg == nil || msg.Cmd.LoadControlLimitListData == nil {
-				return
-			}
-			b.mu.Lock()
-			cb := b.onLimitCommand
-			b.mu.Unlock()
-			if cb == nil {
-				return
-			}
-			for _, item := range msg.Cmd.LoadControlLimitListData.LoadControlLimitData {
-				active := item.IsLimitActive != nil && *item.IsLimitActive
-				var limitW *float64
-				if item.Value != nil {
-					v := item.Value.GetValue()
-					limitW = &v
-				}
-				cb(limitW, nil, active)
-			}
-		})
-		evEntity.AddUseCaseSupport(
-			model.UseCaseActorTypeEV,
-			model.UseCaseNameTypeOptimizationOfSelfConsumptionDuringEVCharging,
-			"1.0.1",
-			"release",
-			true,
-			[]model.UseCaseScenarioSupportType{1},
-		)
-	}
-
-	b.evEntity = evEntity
 
 	// Add entity to SPINE device
 	b.svc.LocalDevice().AddEntity(evEntity)
@@ -938,57 +861,6 @@ func (b *EEBUSBridge) ApplyTelemetry(t BridgeTelemetry) error {
 			evOpState = model.DeviceDiagnosisOperatingStateTypeNormalOperation
 		}
 		b.evDiagnosis.SetLocalOperatingState(evOpState)
-	}
-
-	// Update EV connected/disconnected state on Identification & PermittedValueSet
-	evConnected := t.CarConnected || t.HomeChargingActive
-	if b.lastEVConnected == nil || *b.lastEVConnected != evConnected {
-		connectedCopy := evConnected
-		b.lastEVConnected = &connectedCopy
-
-		if b.evEntity != nil {
-			if idFeature := b.evEntity.FeatureOfTypeAndRole(model.FeatureTypeTypeIdentification, model.RoleTypeServer); idFeature != nil {
-				identValue := b.cfg.EEBUSSerial
-				if b.cfg.VolvoVIN != "" {
-					identValue = b.cfg.VolvoVIN
-				}
-				idFeature.SetData(model.FunctionTypeIdentificationListData, &model.IdentificationListDataType{
-					IdentificationData: []model.IdentificationDataType{
-						{
-							IdentificationId:    util.Ptr(model.IdentificationIdType(1)),
-							IdentificationType:  util.Ptr(model.IdentificationTypeTypeUserrfidtag),
-							IdentificationValue: util.Ptr(model.IdentificationValueType(identValue)),
-							Authorized:          util.Ptr(evConnected),
-						},
-					},
-				})
-			}
-		}
-
-		if b.evEC != nil && b.evECID != nil && b.evPowerLimitParamID != nil {
-			pvs := model.ElectricalConnectionPermittedValueSetDataType{
-				PermittedValueSet: []model.ScaledNumberSetType{
-					{
-						Value: []model.ScaledNumberType{*model.NewScaledNumberType(0)},
-					},
-				},
-			}
-			if evConnected {
-				pvs.PermittedValueSet[0].Range = []model.ScaledNumberRangeType{
-					{
-						Min: model.NewScaledNumberType(b.cfg.EEBUSMinPowerW),
-						Max: model.NewScaledNumberType(b.cfg.EEBUSMaxPowerW),
-					},
-				}
-			}
-			_ = b.evEC.UpdatePermittedValueSetForIds([]eebusapi.ElectricalConnectionPermittedValueSetForID{
-				{
-					ElectricalConnectionId: *b.evECID,
-					ParameterId:            *b.evPowerLimitParamID,
-					Data:                   pvs,
-				},
-			})
-		}
 	}
 
 	now := time.Now().UTC()

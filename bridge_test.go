@@ -651,8 +651,8 @@ func TestWebServerEndpointsAndSSE(t *testing.T) {
 		t.Fatalf("unexpected /api/charge response: status=%d payload=%+v", chargeResp.StatusCode, chargePayload)
 	}
 
-	// 8. POST /api/control/victron
-	ctrlResp, err := http.Post(baseURL+"/api/control/victron", "application/json", strings.NewReader(`{"enabled":false}`))
+	// 8. POST /api/control/victron (defaults to false; verify toggling true)
+	ctrlResp, err := http.Post(baseURL+"/api/control/victron", "application/json", strings.NewReader(`{"enabled":true}`))
 	if err != nil {
 		t.Fatalf("POST /api/control/victron failed: %v", err)
 	}
@@ -665,7 +665,7 @@ func TestWebServerEndpointsAndSSE(t *testing.T) {
 		t.Fatalf("decode /api/control/victron failed: %v", err)
 	}
 	_ = ctrlResp.Body.Close()
-	if ctrlResp.StatusCode != http.StatusOK || ctrlPayload.VictronControlEnabled {
+	if ctrlResp.StatusCode != http.StatusOK || !ctrlPayload.VictronControlEnabled {
 		t.Fatalf("unexpected /api/control/victron response: status=%d payload=%+v", ctrlResp.StatusCode, ctrlPayload)
 	}
 

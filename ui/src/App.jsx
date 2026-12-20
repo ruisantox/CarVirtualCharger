@@ -332,7 +332,7 @@ export default function App() {
   };
 
   const handleToggleVictronControl = async () => {
-    const nextEnabled = !(status?.telemetry?.victron_control_enabled !== false);
+    const nextEnabled = !(status?.telemetry?.victron_control_enabled === true);
     setVictronCtrlBusy(true);
     setVictronCtrlError('');
     try {
@@ -448,7 +448,7 @@ export default function App() {
         ? 'Connected (Idle)'
         : 'Disconnected';
 
-  const victronControlEnabled = telemetry.victron_control_enabled !== false;
+  const victronControlEnabled = telemetry.victron_control_enabled === true;
 
   return (
     <div className="app-shell">

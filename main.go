@@ -12,7 +12,7 @@ import (
 	"github.com/enbility/spine-go/model"
 )
 
-const appVersion = "1.4.0"
+const appVersion = "1.4.1"
 
 type ServiceMeta struct {
 	Name          string    `json:"name"`
@@ -165,9 +165,9 @@ func NewAppState(cfg Config) *AppState {
 			AutoAccept:      cfg.EEBUSAutoAccept,
 			PairingState:    "waiting",
 			PairingLabel:    "Waiting for Pairing",
-			UseCases:        []string{"EVSECC", "EVCC", "EVCEM", "EVSOC", "MPC", "OSCEV"},
+			UseCases:        []string{"EVSECC", "EVCC", "EVCEM", "EVSOC", "MPC"},
 		},
-		victronControlEnabled: true,
+		victronControlEnabled: false,
 	}
 	st.recomputeLocked()
 	return st

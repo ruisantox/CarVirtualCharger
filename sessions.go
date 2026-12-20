@@ -238,7 +238,7 @@ type ControlState struct {
 
 func defaultControlState() ControlState {
 	return ControlState{
-		VictronControlEnabled: true,
+		VictronControlEnabled: false,
 		ManualHomeCharge:      false,
 	}
 }
