@@ -1,13 +1,13 @@
 package main
 
 import (
-	"mime"
 	"context"
 	"embed"
 	"encoding/json"
 	"errors"
 	"fmt"
 	"io/fs"
+	"mime"
 	"net"
 	"net/http"
 	"os"
@@ -326,18 +326,33 @@ func (ws *WebServer) handleSessions(w http.ResponseWriter, r *http.Request) {
 	q := r.URL.Query()
 	year := 0
 	if rawYear := strings.TrimSpace(q.Get("year")); rawYear != "" {
-		if parsed, err := strconv.Atoi(rawYear); err == nil && parsed > 0 {
-			year = parsed
+		parsed, err := strconv.Atoi(rawYear)
+		if err != nil || parsed < 1970 || parsed > 9999 {
+			writeJSON(w, http.StatusBadRequest, map[string]string{"error": "invalid year parameter (expected 1970..9999)"})
+			return
 		}
+		year = parsed
 	}
 	month := 0
 	if rawMonth := strings.TrimSpace(q.Get("month")); rawMonth != "" {
-		if parsed, err := strconv.Atoi(rawMonth); err == nil && parsed >= 1 && parsed <= 12 {
-			month = parsed
+		parsed, err := strconv.Atoi(rawMonth)
+		if err != nil || parsed < 1 || parsed > 12 {
+			writeJSON(w, http.StatusBadRequest, map[string]string{"error": "invalid month parameter (expected 1..12)"})
+			return
 		}
+		month = parsed
+	}
+	tz := time.Local
+	if rawTZ := strings.TrimSpace(q.Get("tz")); rawTZ != "" {
+		loaded, err := time.LoadLocation(rawTZ)
+		if err != nil {
+			writeJSON(w, http.StatusBadRequest, map[string]string{"error": "invalid tz parameter (expected IANA timezone name)"})
+			return
+		}
+		tz = loaded
 	}
 	location := q.Get("location")
-	filtered := FilterSessions(list, year, month, location)
+	filtered := FilterSessionsInLocation(list, year, month, location, tz)
 
 	if strings.EqualFold(strings.TrimSpace(q.Get("format")), "csv") {
 		csvData := SessionsToCSV(filtered)

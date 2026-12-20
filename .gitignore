@@ -1,6 +1,7 @@
 data/
 .env
-car-virtual-charger
+/car-virtual-charger
+/CarVirtualCharger
 ui/node_modules/
 ui/dist/
 *.tmp

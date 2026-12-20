@@ -401,21 +401,32 @@ func (s *SessionStore) Delete(id string) bool {
 	return false
 }
 
-// FilterSessions filters sessions by optional year, month (1..12), and location ("home"|"away").
+// FilterSessions filters sessions by optional year, month (1..12), and location ("home"|"away")
+// using the server's local timezone.
 func FilterSessions(list []ChargingSession, year, month int, location string) []ChargingSession {
-	loc := strings.ToLower(strings.TrimSpace(location))
-	if loc == "all" {
-		loc = ""
+	return FilterSessionsInLocation(list, year, month, location, time.Local)
+}
+
+// FilterSessionsInLocation filters sessions by optional year, month (1..12), and
+// location ("home"|"away") evaluated in the specified timezone.
+func FilterSessionsInLocation(list []ChargingSession, year, month int, location string, loc *time.Location) []ChargingSession {
+	if loc == nil {
+		loc = time.Local
+	}
+	locFilter := strings.ToLower(strings.TrimSpace(location))
+	if locFilter == "all" {
+		locFilter = ""
 	}
 	out := make([]ChargingSession, 0, len(list))
 	for _, sess := range list {
-		if year > 0 && sess.StartedAt.Local().Year() != year {
+		started := sess.StartedAt.In(loc)
+		if year > 0 && started.Year() != year {
 			continue
 		}
-		if month >= 1 && month <= 12 && int(sess.StartedAt.Local().Month()) != month {
+		if month >= 1 && month <= 12 && int(started.Month()) != month {
 			continue
 		}
-		if loc != "" && strings.ToLower(sess.Location) != loc {
+		if locFilter != "" && strings.ToLower(sess.Location) != locFilter {
 			continue
 		}
 		out = append(out, sess)

@@ -1,6 +1,11 @@
 package main
 
 import (
+	"context"
+	"encoding/json"
+	"errors"
+	"io"
+	"math"
 	"net/http"
 	"net/http/httptest"
 	"os"
@@ -9,6 +14,8 @@ import (
 	"sync"
 	"testing"
 	"time"
+
+	"github.com/enbility/spine-go/model"
 )
 
 func newTestHandler(t *testing.T) (*WebServer, http.Handler) {
@@ -174,5 +181,570 @@ func TestWriteFileAtomicConcurrent(t *testing.T) {
 	entries, _ := os.ReadDir(dir)
 	if len(entries) != 1 {
 		t.Fatalf("leftover temp files: %v", entries)
+	}
+}
+
+func TestFuseTelemetryStalenessAndTeslaOnly(t *testing.T) {
+	baseNow := time.Date(2026, 12, 20, 12, 0, 0, 0, time.UTC)
+	at14mAgo := baseNow.Add(-14 * time.Minute)
+	at11mAgo := baseNow.Add(-11 * time.Minute)
+	at40mAgo := baseNow.Add(-40 * time.Minute)
+	soc := 58.0
+
+	// 1. Healthy 15m idle poll at age 14m (no errors) MUST remain usable.
+	out := FuseTelemetry(FusionInput{
+		Now:                   baseNow,
+		CarEnabled:            true,
+		CarProviderID:         "volvo",
+		CarActivePollInterval: 20 * time.Second,
+		CarIdlePollInterval:   15 * time.Minute,
+		CarState: CarState{
+			Available:               true,
+			ChargerConnectionStatus: "CONNECTED",
+			ChargingStatus:          "IDLE",
+			BatteryChargeLevel:      &soc,
+			LastSuccessAt:           &at14mAgo,
+		},
+	}, DefaultPowerEstimator{})
+	if !out.Telemetry.CarConnected || out.Telemetry.SocPercent == nil || *out.Telemetry.SocPercent != 58 {
+		t.Fatalf("healthy 14m-old idle poll must stay usable, got %+v", out.Telemetry)
+	}
+
+	// 2. Failing API at age 11m (LastError != "") MUST be treated as stale.
+	outFail := FuseTelemetry(FusionInput{
+		Now:                   baseNow,
+		CarEnabled:            true,
+		CarProviderID:         "volvo",
+		CarActivePollInterval: 20 * time.Second,
+		CarIdlePollInterval:   15 * time.Minute,
+		CarState: CarState{
+			Available:               true,
+			ChargerConnectionStatus: "CONNECTED",
+			ChargingStatus:          "CHARGING",
+			LastSuccessAt:           &at11mAgo,
+			LastError:               "HTTP 429",
+		},
+	}, DefaultPowerEstimator{})
+	if outFail.Telemetry.CarConnected || outFail.Telemetry.CarCharging || outFail.Telemetry.PowerW != 0 {
+		t.Fatalf("failing 11m-old poll must be stale, got %+v", outFail.Telemetry)
+	}
+
+	// 3. Unpolled data at age 40m (even without LastError) MUST be stale.
+	outOld := FuseTelemetry(FusionInput{
+		Now:                   baseNow,
+		CarEnabled:            true,
+		CarProviderID:         "volvo",
+		CarActivePollInterval: 20 * time.Second,
+		CarIdlePollInterval:   15 * time.Minute,
+		CarState: CarState{
+			Available:               true,
+			ChargerConnectionStatus: "CONNECTED",
+			ChargingStatus:          "CHARGING",
+			LastSuccessAt:           &at40mAgo,
+		},
+	}, DefaultPowerEstimator{})
+	if outOld.Telemetry.CarConnected || outOld.Telemetry.CarCharging || outOld.Telemetry.PowerW != 0 {
+		t.Fatalf("40m-old poll must be stale, got %+v", outOld.Telemetry)
+	}
+
+	// 4. Tesla-only AppState must fuse CONNECTED / CHARGING / 7400 W cleanly.
+	cfg := testBaseConfig(t)
+	cfg.EnableTesla = true
+	cfg.EnableVolvo = false
+	cfg.TeslaPollInterval = 60 * time.Second
+	state := NewAppState(cfg)
+	state.SetPhase2Status(true, true, "running", "active")
+	state.SetManualHomeCharge(true)
+	pwr := 7400.0
+	now := time.Now().UTC()
+	tel := state.UpdateCar("Tesla", CarState{
+		Available:               true,
+		ChargerConnectionStatus: "CONNECTED",
+		ChargingStatus:          "CHARGING",
+		ChargingPowerW:          &pwr,
+		LastSuccessAt:           &now,
+	})
+	if !tel.HomeChargingActive || !tel.CarCharging || tel.PowerW != 7400 || tel.PowerSource != "car_power" || tel.CarProvider != "tesla" {
+		t.Fatalf("unexpected tesla-only fused telemetry: %+v", tel)
+	}
+	if tel.OperatingState != model.DeviceDiagnosisOperatingStateTypeNormalOperation {
+		t.Fatalf("expected NormalOperation, got %v", tel.OperatingState)
+	}
+}
+
+func TestPowerEstimatorPriorityChain(t *testing.T) {
+	est := DefaultPowerEstimator{}
+	pCar := 6900.0
+	pZero := 0.0
+	limit16A := 16
+
+	cases := []struct {
+		name       string
+		in         PowerEstimateInput
+		wantPower  float64
+		wantSource string
+	}{
+		{
+			name: "meter overrides car power",
+			in: PowerEstimateInput{
+				HomeChargingActive: true,
+				ShellyActivePower:  true,
+				ShellyState:        ShellyState{PowerW: 7120, PhasePowersW: map[string]float64{"a": 7120}},
+				CarEnabled:         true,
+				CarUsable:          true,
+				CarCharging:        true,
+				CarState:           CarState{ChargingPowerW: &pCar},
+			},
+			wantPower:  7120,
+			wantSource: "meter",
+		},
+		{
+			name: "car power positive",
+			in: PowerEstimateInput{
+				HomeChargingActive: true,
+				CarEnabled:         true,
+				CarUsable:          true,
+				CarCharging:        true,
+				CarState:           CarState{ChargingPowerW: &pCar, ChargingCurrentLimitA: &limit16A},
+				MinPowerW:          4140,
+				MaxPowerW:          11000,
+			},
+			wantPower:  6900,
+			wantSource: "car_power",
+		},
+		{
+			name: "explicit zero car power respected",
+			in: PowerEstimateInput{
+				HomeChargingActive: true,
+				CarEnabled:         true,
+				CarUsable:          true,
+				CarCharging:        true,
+				CarState:           CarState{ChargingPowerW: &pZero, ChargingCurrentLimitA: &limit16A},
+				MinPowerW:          4140,
+				MaxPowerW:          11000,
+			},
+			wantPower:  0,
+			wantSource: "car_power",
+		},
+		{
+			name: "current limit 3-phase clamped to max",
+			in: PowerEstimateInput{
+				HomeChargingActive: true,
+				CarEnabled:         true,
+				CarUsable:          true,
+				CarCharging:        true,
+				CarState:           CarState{ChargingCurrentLimitA: &limit16A},
+				MinPowerW:          4140,
+				MaxPowerW:          11000,
+			},
+			wantPower:  11000,
+			wantSource: "car_current_limit",
+		},
+		{
+			name: "current limit 1-phase",
+			in: PowerEstimateInput{
+				HomeChargingActive: true,
+				SinglePhase:        true,
+				CarEnabled:         true,
+				CarUsable:          true,
+				CarCharging:        true,
+				CarState:           CarState{ChargingCurrentLimitA: &limit16A},
+				MinPowerW:          1380,
+				MaxPowerW:          3680,
+			},
+			wantPower:  3680,
+			wantSource: "car_current_limit",
+		},
+		{
+			name: "configured min fallback",
+			in: PowerEstimateInput{
+				HomeChargingActive: true,
+				CarEnabled:         true,
+				CarUsable:          true,
+				CarCharging:        true,
+				MinPowerW:          4140,
+				MaxPowerW:          11000,
+			},
+			wantPower:  4140,
+			wantSource: "configured_min",
+		},
+		{
+			name: "phase1 manual stays zero",
+			in: PowerEstimateInput{
+				HomeChargingActive: true,
+				CarEnabled:         false,
+				MinPowerW:          4140,
+				MaxPowerW:          11000,
+			},
+			wantPower:  0,
+			wantSource: "none",
+		},
+	}
+
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			got := est.EstimateHomePower(tc.in)
+			if got.Source != tc.wantSource || math.Abs(got.PowerW-tc.wantPower) > 0.01 {
+				t.Fatalf("got (%.2f W, %q), want (%.2f W, %q)", got.PowerW, got.Source, tc.wantPower, tc.wantSource)
+			}
+		})
+	}
+}
+
+func TestVolvoUnitPauseAndErrorPaths(t *testing.T) {
+	mode := "kw_paused"
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		switch mode {
+		case "kw_paused":
+			w.Header().Set("Content-Type", "application/json")
+			_, _ = w.Write([]byte(`{
+				"chargerConnectionStatus": {"status":"OK","value":"CONNECTED"},
+				"chargingStatus": {"status":"OK","value":"CHARGING"},
+				"chargerPowerStatus": {"status":"OK","value":"NO_POWER_AVAILABLE"},
+				"chargingPower": {"status":"OK","value":0,"unit":"kW"}
+			}`))
+		case "kw_value":
+			w.Header().Set("Content-Type", "application/json")
+			_, _ = w.Write([]byte(`{
+				"chargerConnectionStatus": {"status":"OK","value":"CONNECTED"},
+				"chargingStatus": {"status":"OK","value":"CHARGING"},
+				"chargingPower": {"status":"OK","value":7.36,"unit":"kW"}
+			}`))
+		case "http_500":
+			w.WriteHeader(http.StatusInternalServerError)
+			_, _ = w.Write([]byte(`boom`))
+		case "http_429":
+			w.Header().Set("Retry-After", "120")
+			w.WriteHeader(http.StatusTooManyRequests)
+			_, _ = w.Write([]byte(`rate limited`))
+		case "bad_json":
+			w.WriteHeader(http.StatusOK)
+			_, _ = w.Write([]byte(`{not-json`))
+		case "http_401":
+			w.WriteHeader(http.StatusUnauthorized)
+		}
+	}))
+	defer srv.Close()
+
+	cfg := testBaseConfig(t)
+	cfg.EnableVolvo = true
+	cfg.VolvoVIN = "YV1TESTVIN0000099"
+	cfg.VolvoAPIKey = "vcc-key"
+	cfg.VolvoAccessToken = "tok"
+	cfg.VolvoAPIBaseURL = srv.URL
+	cfg.VolvoTokenURL = srv.URL + "/token"
+
+	logger := NewRingLogger(LevelInfo)
+	logger.SetOutput(io.Discard)
+	poller, err := NewVolvoPoller(cfg, logger, srv.Client())
+	if err != nil {
+		t.Fatalf("NewVolvoPoller: %v", err)
+	}
+
+	st, err := poller.PollOnce(context.Background())
+	if err != nil || st.ChargingStatus != "PAUSED" {
+		t.Fatalf("expected NO_POWER_AVAILABLE + 0kW to normalize CHARGING->PAUSED, got status=%q err=%v", st.ChargingStatus, err)
+	}
+
+	mode = "kw_value"
+	st, err = poller.PollOnce(context.Background())
+	if err != nil || st.ChargingPowerW == nil || math.Abs(*st.ChargingPowerW-7360) > 0.01 {
+		t.Fatalf("expected 7.36 kW -> 7360 W, got %+v err=%v", st.ChargingPowerW, err)
+	}
+
+	mode = "http_500"
+	if _, err := poller.PollOnce(context.Background()); err == nil {
+		t.Fatal("expected error on HTTP 500")
+	}
+
+	mode = "http_429"
+	_, err = poller.PollOnce(context.Background())
+	var apiErr *apiHTTPStatusError
+	if !errors.As(err, &apiErr) || apiErr.StatusCode != 429 || apiErr.RetryAfter != 120*time.Second {
+		t.Fatalf("expected 429 Retry-After 120s, got %#v", err)
+	}
+
+	mode = "bad_json"
+	if _, err := poller.PollOnce(context.Background()); err == nil {
+		t.Fatal("expected error on malformed JSON")
+	}
+
+	mode = "http_401"
+	if _, err := poller.PollOnce(context.Background()); err == nil {
+		t.Fatal("expected error on 401 without refresh creds")
+	}
+}
+
+func TestOAuthStatePreservationAndDirectToken(t *testing.T) {
+	var tokenMode string
+	var attempts int
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		attempts++
+		w.Header().Set("Content-Type", "application/json")
+		switch tokenMode {
+		case "500":
+			w.WriteHeader(http.StatusInternalServerError)
+			_, _ = w.Write([]byte(`{"error":"server_error"}`))
+		case "invalid_grant":
+			w.WriteHeader(http.StatusBadRequest)
+			_, _ = w.Write([]byte(`{"error":"invalid_grant","error_description":"code expired"}`))
+		default:
+			_, _ = w.Write([]byte(`{"access_token":"acc-new","refresh_token":"ref-keep","token_type":"Bearer","expires_in":3600}`))
+		}
+	}))
+	defer srv.Close()
+
+	cfg := testBaseConfig(t)
+	cfg.EnableVolvo = true
+	cfg.VolvoVIN = "YV1TESTVIN0000100"
+	cfg.VolvoAPIKey = "vcc-key"
+	cfg.VolvoClientID = "cid"
+	cfg.VolvoClientSecret = "csec"
+	cfg.VolvoTokenURL = srv.URL + "/token"
+
+	logger := NewRingLogger(LevelInfo)
+	logger.SetOutput(io.Discard)
+	poller, err := NewVolvoPoller(cfg, logger, srv.Client())
+	if err != nil {
+		t.Fatalf("NewVolvoPoller: %v", err)
+	}
+
+	// Callback URL with error parameter returns descriptive error.
+	if err := poller.ExchangeOAuthCode(context.Background(), "http://localhost/cb?error=access_denied&error_description=user+cancelled", "http://localhost/cb", ""); err == nil || !strings.Contains(err.Error(), "access_denied") {
+		t.Fatalf("expected access_denied error, got %v", err)
+	}
+
+	// Transient HTTP 500 preserves CSRF state so retry succeeds.
+	_, state, err := poller.BuildOAuthAuthURL("http://localhost/cb")
+	if err != nil {
+		t.Fatal(err)
+	}
+	tokenMode = "500"
+	if err := poller.ExchangeOAuthCode(context.Background(), "code-1", "http://localhost/cb", state); err == nil {
+		t.Fatal("expected 500 error")
+	}
+	tokenMode = "ok"
+	if err := poller.ExchangeOAuthCode(context.Background(), "code-1", "http://localhost/cb", state); err != nil {
+		t.Fatalf("retry after 500 should succeed with preserved state, got %v", err)
+	}
+
+	// SaveDirectAccessToken MUST preserve existing refresh token.
+	if err := poller.SaveDirectAccessToken("Bearer temp-direct-tok"); err != nil {
+		t.Fatalf("SaveDirectAccessToken: %v", err)
+	}
+	status := poller.OAuthStatus()
+	if !status.HasAccessToken || !status.HasRefreshToken {
+		t.Fatalf("expected direct access token to preserve refresh token, got %+v", status)
+	}
+
+	// invalid_grant consumes CSRF state so retry fails locally without extra HTTP call.
+	_, state2, err := poller.BuildOAuthAuthURL("http://localhost/cb")
+	if err != nil {
+		t.Fatal(err)
+	}
+	tokenMode = "invalid_grant"
+	if err := poller.ExchangeOAuthCode(context.Background(), "code-dead", "http://localhost/cb", state2); err == nil {
+		t.Fatal("expected invalid_grant error")
+	}
+	before := attempts
+	if err := poller.ExchangeOAuthCode(context.Background(), "code-dead", "http://localhost/cb", state2); err == nil || !strings.Contains(err.Error(), "invalid or expired") {
+		t.Fatalf("expected consumed state error, got %v", err)
+	}
+	if attempts != before {
+		t.Fatalf("consumed state should not trigger HTTP call")
+	}
+}
+
+func TestOAuthStatusDoesNotBlockDuringRefresh(t *testing.T) {
+	refreshStarted := make(chan struct{})
+	releaseRefresh := make(chan struct{})
+
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.URL.Path == "/token" {
+			close(refreshStarted)
+			<-releaseRefresh
+			w.Header().Set("Content-Type", "application/json")
+			_, _ = w.Write([]byte(`{"access_token":"acc-refreshed","refresh_token":"ref-2","expires_in":3600}`))
+			return
+		}
+		w.WriteHeader(http.StatusUnauthorized)
+	}))
+	defer srv.Close()
+
+	cfg := testBaseConfig(t)
+	cfg.EnableVolvo = true
+	cfg.VolvoVIN = "YV1TESTVIN0000101"
+	cfg.VolvoAPIKey = "vcc-key"
+	cfg.VolvoClientID = "cid"
+	cfg.VolvoClientSecret = "csec"
+	cfg.VolvoRefreshToken = "ref-1"
+	cfg.VolvoTokenURL = srv.URL + "/token"
+	cfg.VolvoAPIBaseURL = srv.URL
+
+	logger := NewRingLogger(LevelInfo)
+	logger.SetOutput(io.Discard)
+	poller, err := NewVolvoPoller(cfg, logger, srv.Client())
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	done := make(chan error, 1)
+	go func() {
+		_, err := poller.auth.ensureAccessToken(context.Background(), true)
+		done <- err
+	}()
+
+	<-refreshStarted
+	start := time.Now()
+	_ = poller.OAuthStatus()
+	elapsed := time.Since(start)
+	close(releaseRefresh)
+
+	if err := <-done; err != nil {
+		t.Fatalf("ensureAccessToken failed: %v", err)
+	}
+	if elapsed > 30*time.Millisecond {
+		t.Fatalf("OAuthStatus blocked during HTTP refresh for %v", elapsed)
+	}
+}
+
+func TestTeslaRefreshFailurePath(t *testing.T) {
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.URL.Path == "/oauth2/v3/token" {
+			w.WriteHeader(http.StatusBadRequest)
+			_, _ = w.Write([]byte(`{"error":"invalid_grant","error_description":"revoked"}`))
+			return
+		}
+		w.WriteHeader(http.StatusUnauthorized)
+	}))
+	defer srv.Close()
+
+	cfg := testBaseConfig(t)
+	cfg.EnableTesla = true
+	cfg.TeslaVIN = "5YJ3E1EA7JF000099"
+	cfg.TeslaClientID = "cid"
+	cfg.TeslaClientSecret = "csec"
+	cfg.TeslaAccessToken = "old-access"
+	cfg.TeslaRefreshToken = "old-refresh"
+	cfg.TeslaTokenURL = srv.URL + "/oauth2/v3/token"
+	cfg.TeslaAPIBaseURL = srv.URL
+
+	logger := NewRingLogger(LevelInfo)
+	logger.SetOutput(io.Discard)
+	poller, err := NewTeslaPoller(cfg, logger, srv.Client())
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := poller.PollOnce(context.Background()); err == nil || !strings.Contains(err.Error(), "invalid_grant") {
+		t.Fatalf("expected invalid_grant refresh failure, got %v", err)
+	}
+}
+
+func TestComputeBackoffInterval(t *testing.T) {
+	base := 20 * time.Second
+	if got := computeBackoffInterval(base, 0, 0, 15*time.Minute); got != 20*time.Second {
+		t.Fatalf("attempt 0: got %v", got)
+	}
+	if got := computeBackoffInterval(base, 1, 0, 15*time.Minute); got != 20*time.Second {
+		t.Fatalf("attempt 1: got %v", got)
+	}
+	if got := computeBackoffInterval(base, 2, 0, 15*time.Minute); got != 40*time.Second {
+		t.Fatalf("attempt 2: got %v", got)
+	}
+	if got := computeBackoffInterval(base, 20, 0, 15*time.Minute); got != 15*time.Minute {
+		t.Fatalf("cap: got %v", got)
+	}
+	if got := computeBackoffInterval(base, 1, 120*time.Second, 15*time.Minute); got != 120*time.Second {
+		t.Fatalf("retry-after override: got %v", got)
+	}
+	if got := computeBackoffInterval(base, 1, 2*time.Hour, 15*time.Minute); got != 30*time.Minute {
+		t.Fatalf("retry-after cap: got %v", got)
+	}
+}
+
+func TestConfigTokenFileValidation(t *testing.T) {
+	cfg := testBaseConfig(t)
+	cfg.EnableVolvo = true
+	cfg.VolvoVIN = "YV1TESTVIN0000200"
+	cfg.VolvoAPIKey = "vcc-key"
+	cfg.VolvoClientID = "cid"
+	cfg.VolvoClientSecret = "csec"
+
+	// Empty JSON object -> not configured.
+	if err := os.WriteFile(cfg.VolvoTokenFile(), []byte(`{}`), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if ok, _ := cfg.VolvoConfigured(); ok {
+		t.Fatal("empty volvo_token.json must not count as configured")
+	}
+
+	// Corrupt JSON -> not configured.
+	if err := os.WriteFile(cfg.VolvoTokenFile(), []byte(`{bad`), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if ok, _ := cfg.VolvoConfigured(); ok {
+		t.Fatal("corrupt volvo_token.json must not count as configured")
+	}
+
+	// Valid direct token JSON -> configured.
+	if err := os.WriteFile(cfg.VolvoTokenFile(), []byte(`{"access_token":"live-direct"}`), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if ok, _ := cfg.VolvoConfigured(); !ok {
+		t.Fatal("valid direct access_token in volvo_token.json should count as configured")
+	}
+
+	// Same check for Tesla.
+	tcfg := testBaseConfig(t)
+	tcfg.EnableTesla = true
+	tcfg.TeslaVIN = "5YJ3E1EA7JF000200"
+	tcfg.TeslaClientID = "cid"
+	tcfg.TeslaClientSecret = "csec"
+	if err := os.WriteFile(tcfg.TeslaTokenFile(), []byte(`{}`), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if ok, _ := tcfg.TeslaConfigured(); ok {
+		t.Fatal("empty tesla_token.json must not count as configured")
+	}
+	if err := os.WriteFile(tcfg.TeslaTokenFile(), []byte(`{"refresh_token":"r-tok"}`), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if ok, _ := tcfg.TeslaConfigured(); !ok {
+		t.Fatal("valid refresh_token in tesla_token.json should count as configured")
+	}
+}
+
+func TestSessionsEndpointQueryValidationAndTimezone(t *testing.T) {
+	ws, h := newTestHandler(t)
+	boundary := time.Date(2026, 12, 31, 23, 30, 0, 0, time.UTC)
+	ws.SetSessionsHandler(func() []ChargingSession {
+		return []ChargingSession{
+			{ID: "nye-utc", StartedAt: boundary, Location: "home", AtHome: true, EnergyWh: 5000},
+		}
+	})
+
+	for _, path := range []string{
+		"/api/sessions?year=abc",
+		"/api/sessions?year=1800",
+		"/api/sessions?month=13",
+		"/api/sessions?month=0",
+		"/api/sessions?tz=Invalid/Zone",
+	} {
+		if w := doReq(h, http.MethodGet, path, "", ""); w.Code != http.StatusBadRequest {
+			t.Errorf("%s: want 400 got %d (%s)", path, w.Code, w.Body.String())
+		}
+	}
+
+	// 2026-12-31T23:30:00Z is 2027-01-01T00:30:00+01:00 in Europe/Amsterdam.
+	w := doReq(h, http.MethodGet, "/api/sessions?year=2027&month=1&tz=Europe/Amsterdam", "", "")
+	if w.Code != http.StatusOK {
+		t.Fatalf("tz filter failed: %d %s", w.Code, w.Body.String())
+	}
+	var got []ChargingSession
+	if err := json.Unmarshal(w.Body.Bytes(), &got); err != nil {
+		t.Fatalf("decode sessions: %v", err)
+	}
+	if len(got) != 1 || got[0].ID != "nye-utc" {
+		t.Fatalf("expected nye-utc in Jan 2027 Europe/Amsterdam, got %+v", got)
 	}
 }

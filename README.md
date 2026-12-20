@@ -243,6 +243,37 @@ For frontend hot-reload during development, `ui/vite.config.js` proxies `/api` r
 
 ---
 
+## Derived vs. Measured Power
+
+Without a local hardware power meter, PowerFlowCharger derives AC power values from cloud Car Web APIs using `DefaultPowerEstimator` in strict priority order:
+
+1. **Car API `chargingPower`** (explicit `0 W` is respected; `kW` units are normalized to `W`).
+2. **Car API `chargingCurrentLimit`** (`phases * 230 V * A`, clamped to `EEBUS_MAX_POWER_W`).
+3. **Configured `EEBUS_MIN_POWER_W`** fallback while the vehicle reports active charging.
+4. **`0 W`** (`none`) when no car data is available.
+
+Because cloud Car APIs lag real-time hardware by seconds to minutes, PowerFlowCharger is designed to **follow** the vehicle's charging state for EEBUS EMS visibility and session tracking rather than drive a real-time closed-loop regulation controller. The Dashboard displays the provenance (`power_source`) next to the current power readout.
+
+---
+
+## LAN Security Model
+
+- **Standalone Docker / Compose:** The embedded web UI and HTTP API are unauthenticated and assume a trusted home LAN. Anyone with network access to `WEB_PORT` can initiate EEBUS pairing, toggle home charging, or manage Car API tokens.
+- **Home Assistant OS Add-on:** When `SUPERVISOR_TOKEN` is set, the HTTP middleware restricts access (except `/api/health`) to loopback and the Home Assistant Ingress proxy (`172.30.32.2`). Set `WEB_ALLOW_LAN=true` only if you intentionally want direct LAN access.
+- **Cross-site protection:** Mutating `/api/` requests carrying a body require `Content-Type: application/json` (rejecting `text/plain` form posts with HTTP `415`).
+
+---
+
+## Software Bill of Materials (SBOM)
+
+A CycloneDX SBOM covering Go module dependencies and licenses is published at [sbom.cdx.json](sbom.cdx.json). Regenerate it with Go tools:
+
+```bash
+go run github.com/CycloneDX/cyclonedx-gomod/cmd/cyclonedx-gomod@v1.12.0 mod -json -licenses -output sbom.cdx.json
+```
+
+---
+
 ## Contributing & AI Agent Guide
 
 See [AGENTS.md](AGENTS.md) for non-negotiable architectural invariants, exact library gotchas, copy-paste modification recipes, and the required verification checklist.

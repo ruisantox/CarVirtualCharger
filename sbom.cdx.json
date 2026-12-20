@@ -1,0 +1,600 @@
+{
+  "$schema": "http://cyclonedx.org/schema/bom-1.6.schema.json",
+  "bomFormat": "CycloneDX",
+  "specVersion": "1.6",
+  "serialNumber": "urn:uuid:f3bd5c2a-6801-4f2d-9a2e-f58ef4e0d673",
+  "version": 1,
+  "metadata": {
+    "timestamp": "2026-12-20T21:00:19Z",
+    "tools": [
+      {
+        "vendor": "CycloneDX",
+        "name": "cyclonedx-gomod",
+        "version": "v1.12.0",
+        "hashes": [
+          {
+            "alg": "MD5",
+            "content": "a3336bb72d46f98962806f7e4302e8e0"
+          },
+          {
+            "alg": "SHA-1",
+            "content": "ddf759e925a9196fb131fe309beed350f6cbd7fa"
+          },
+          {
+            "alg": "SHA-256",
+            "content": "2db52b2f62d10fb19e22f05593598e10d77d5587442679833b80e2e7a2938e6f"
+          },
+          {
+            "alg": "SHA-384",
+            "content": "18f1af661cce13e08e85262adf50603b716bc4f46171d36bc1faf15bfc1806d47da5211f7ab88418052236a2cc265c42"
+          },
+          {
+            "alg": "SHA-512",
+            "content": "90631cc3aed8db0fb7284510b601a2e5e8d727d306415486210051db017797816a2ab9a82038c7231c92e0211dcfc1ba35ef93aa905dbdcf74bad01381e9ad5b"
+          }
+        ],
+        "externalReferences": [
+          {
+            "url": "https://github.com/CycloneDX/cyclonedx-gomod",
+            "type": "vcs"
+          },
+          {
+            "url": "https://cyclonedx.org",
+            "type": "website"
+          }
+        ]
+      }
+    ],
+    "component": {
+      "bom-ref": "pkg:golang/github.com/ruisantox/CarVirtualCharger@v0.0.0-20261220204156-847f3afd1ae1?type=module",
+      "type": "application",
+      "name": "github.com/ruisantox/CarVirtualCharger",
+      "version": "v0.0.0-20261220204156-847f3afd1ae1",
+      "purl": "pkg:golang/github.com/ruisantox/CarVirtualCharger@v0.0.0-20261220204156-847f3afd1ae1?goarch=amd64\u0026goos=linux\u0026type=module",
+      "externalReferences": [
+        {
+          "url": "https://github.com/ruisantox/CarVirtualCharger",
+          "type": "vcs"
+        }
+      ],
+      "evidence": {
+        "licenses": [
+          {
+            "license": {
+              "id": "JSON"
+            }
+          }
+        ]
+      }
+    }
+  },
+  "components": [
+    {
+      "bom-ref": "pkg:golang/github.com/enbility/eebus-go@v0.8.0?type=module",
+      "type": "library",
+      "name": "github.com/enbility/eebus-go",
+      "version": "v0.8.0",
+      "scope": "required",
+      "hashes": [
+        {
+          "alg": "SHA-256",
+          "content": "06911c8c5da8ba41c365f24eaf6fdd1676e5afa9353948f61bbf3ffb162e1474"
+        }
+      ],
+      "purl": "pkg:golang/github.com/enbility/eebus-go@v0.8.0?goarch=amd64\u0026goos=linux\u0026type=module",
+      "externalReferences": [
+        {
+          "url": "https://github.com/enbility/eebus-go",
+          "type": "vcs"
+        }
+      ],
+      "evidence": {
+        "licenses": [
+          {
+            "license": {
+              "id": "MIT"
+            }
+          }
+        ]
+      }
+    },
+    {
+      "bom-ref": "pkg:golang/github.com/enbility/go-avahi@v1.1.0?type=module",
+      "type": "library",
+      "name": "github.com/enbility/go-avahi",
+      "version": "v1.1.0",
+      "scope": "required",
+      "hashes": [
+        {
+          "alg": "SHA-256",
+          "content": "6fc378f7f4b1e1653aa6fbc8484a3a4c5b841e0a1483e3042b99bd2611a0fc40"
+        }
+      ],
+      "purl": "pkg:golang/github.com/enbility/go-avahi@v1.1.0?goarch=amd64\u0026goos=linux\u0026type=module",
+      "externalReferences": [
+        {
+          "url": "https://github.com/enbility/go-avahi",
+          "type": "vcs"
+        }
+      ],
+      "evidence": {
+        "licenses": [
+          {
+            "license": {
+              "id": "MIT"
+            }
+          }
+        ]
+      }
+    },
+    {
+      "bom-ref": "pkg:golang/github.com/enbility/ship-go@v0.7.0?type=module",
+      "type": "library",
+      "name": "github.com/enbility/ship-go",
+      "version": "v0.7.0",
+      "scope": "required",
+      "hashes": [
+        {
+          "alg": "SHA-256",
+          "content": "31bc0d3a05b56d6247df2ec4450a757d16f637ad092fe1d0c58116e65b452c81"
+        }
+      ],
+      "purl": "pkg:golang/github.com/enbility/ship-go@v0.7.0?goarch=amd64\u0026goos=linux\u0026type=module",
+      "externalReferences": [
+        {
+          "url": "https://github.com/enbility/ship-go",
+          "type": "vcs"
+        }
+      ],
+      "evidence": {
+        "licenses": [
+          {
+            "license": {
+              "id": "MIT"
+            }
+          }
+        ]
+      }
+    },
+    {
+      "bom-ref": "pkg:golang/github.com/enbility/spine-go@v0.8.0?type=module",
+      "type": "library",
+      "name": "github.com/enbility/spine-go",
+      "version": "v0.8.0",
+      "scope": "required",
+      "hashes": [
+        {
+          "alg": "SHA-256",
+          "content": "96fd822be1cb3a254cd4661be0c08e5d2f6a08548ceb1724d51ce9aa19827496"
+        }
+      ],
+      "purl": "pkg:golang/github.com/enbility/spine-go@v0.8.0?goarch=amd64\u0026goos=linux\u0026type=module",
+      "externalReferences": [
+        {
+          "url": "https://github.com/enbility/spine-go",
+          "type": "vcs"
+        }
+      ],
+      "evidence": {
+        "licenses": [
+          {
+            "license": {
+              "id": "MIT"
+            }
+          }
+        ]
+      }
+    },
+    {
+      "bom-ref": "pkg:golang/github.com/enbility/zeroconf/v3@v3.0.0?type=module",
+      "type": "library",
+      "name": "github.com/enbility/zeroconf/v3",
+      "version": "v3.0.0",
+      "scope": "required",
+      "hashes": [
+        {
+          "alg": "SHA-256",
+          "content": "83ef698dab0f3b0ae4d80e6904c1f283d6826a8980686fce35fe88af7df62128"
+        }
+      ],
+      "purl": "pkg:golang/github.com/enbility/zeroconf/v3@v3.0.0?goarch=amd64\u0026goos=linux\u0026type=module",
+      "externalReferences": [
+        {
+          "url": "https://github.com/enbility/zeroconf",
+          "type": "vcs"
+        }
+      ],
+      "evidence": {
+        "licenses": [
+          {
+            "license": {
+              "id": "MIT"
+            }
+          }
+        ]
+      }
+    },
+    {
+      "bom-ref": "pkg:golang/github.com/godbus/dbus/v5@v5.2.2?type=module",
+      "type": "library",
+      "name": "github.com/godbus/dbus/v5",
+      "version": "v5.2.2",
+      "scope": "required",
+      "hashes": [
+        {
+          "alg": "SHA-256",
+          "content": "4d44774e0b525439a38973a0000c9a65b62621e3f70cf9257778e028657c9974"
+        }
+      ],
+      "purl": "pkg:golang/github.com/godbus/dbus/v5@v5.2.2?goarch=amd64\u0026goos=linux\u0026type=module",
+      "externalReferences": [
+        {
+          "url": "https://github.com/godbus/dbus",
+          "type": "vcs"
+        }
+      ],
+      "evidence": {
+        "licenses": [
+          {
+            "license": {
+              "id": "BSD-2-Clause"
+            }
+          }
+        ]
+      }
+    },
+    {
+      "bom-ref": "pkg:golang/github.com/golanguzb70/lrucache@v1.2.0?type=module",
+      "type": "library",
+      "name": "github.com/golanguzb70/lrucache",
+      "version": "v1.2.0",
+      "scope": "required",
+      "hashes": [
+        {
+          "alg": "SHA-256",
+          "content": "563a63981e154dff555c1b594c919c81c37408d14ce5e803aeb4a3906c903a58"
+        }
+      ],
+      "purl": "pkg:golang/github.com/golanguzb70/lrucache@v1.2.0?goarch=amd64\u0026goos=linux\u0026type=module",
+      "externalReferences": [
+        {
+          "url": "https://github.com/golanguzb70/lrucache",
+          "type": "vcs"
+        }
+      ],
+      "evidence": {
+        "licenses": [
+          {
+            "license": {
+              "id": "MIT"
+            }
+          }
+        ]
+      }
+    },
+    {
+      "bom-ref": "pkg:golang/github.com/gorilla/websocket@v1.5.3?type=module",
+      "type": "library",
+      "name": "github.com/gorilla/websocket",
+      "version": "v1.5.3",
+      "scope": "required",
+      "hashes": [
+        {
+          "alg": "SHA-256",
+          "content": "b1a0ed67a3dbc7fd2ef9b818437abdea96600b37e129718faadee467bd9a34d8"
+        }
+      ],
+      "purl": "pkg:golang/github.com/gorilla/websocket@v1.5.3?goarch=amd64\u0026goos=linux\u0026type=module",
+      "externalReferences": [
+        {
+          "url": "https://github.com/gorilla/websocket",
+          "type": "vcs"
+        }
+      ],
+      "evidence": {
+        "licenses": [
+          {
+            "license": {
+              "id": "BSD-2-Clause"
+            }
+          }
+        ]
+      }
+    },
+    {
+      "bom-ref": "pkg:golang/github.com/govalues/decimal@v0.1.36?type=module",
+      "type": "library",
+      "name": "github.com/govalues/decimal",
+      "version": "v0.1.36",
+      "scope": "required",
+      "hashes": [
+        {
+          "alg": "SHA-256",
+          "content": "7688c3a6c4afae4d27740c7cfac696e61f560c81dd5a9230ac7ff2865f689725"
+        }
+      ],
+      "purl": "pkg:golang/github.com/govalues/decimal@v0.1.36?goarch=amd64\u0026goos=linux\u0026type=module",
+      "externalReferences": [
+        {
+          "url": "https://github.com/govalues/decimal",
+          "type": "vcs"
+        }
+      ],
+      "evidence": {
+        "licenses": [
+          {
+            "license": {
+              "id": "MIT"
+            }
+          }
+        ]
+      }
+    },
+    {
+      "bom-ref": "pkg:golang/github.com/miekg/dns@v1.1.73?type=module",
+      "type": "library",
+      "name": "github.com/miekg/dns",
+      "version": "v1.1.73",
+      "scope": "required",
+      "hashes": [
+        {
+          "alg": "SHA-256",
+          "content": "ba14fc9c9c664eb3c96029715714c25fe0959faaa7cd28b26d193bd99e8382b1"
+        }
+      ],
+      "purl": "pkg:golang/github.com/miekg/dns@v1.1.73?goarch=amd64\u0026goos=linux\u0026type=module",
+      "externalReferences": [
+        {
+          "url": "https://github.com/miekg/dns",
+          "type": "vcs"
+        }
+      ],
+      "evidence": {
+        "licenses": [
+          {
+            "license": {
+              "id": "BSD-3-Clause"
+            }
+          }
+        ]
+      }
+    },
+    {
+      "bom-ref": "pkg:golang/github.com/rickb777/period@v1.0.22?type=module",
+      "type": "library",
+      "name": "github.com/rickb777/period",
+      "version": "v1.0.22",
+      "scope": "required",
+      "hashes": [
+        {
+          "alg": "SHA-256",
+          "content": "fd7e3526b79362c8e27cb0c604269537eb39af9fc6d2c4db2a81c16884afda7b"
+        }
+      ],
+      "purl": "pkg:golang/github.com/rickb777/period@v1.0.22?goarch=amd64\u0026goos=linux\u0026type=module",
+      "externalReferences": [
+        {
+          "url": "https://github.com/rickb777/period",
+          "type": "vcs"
+        }
+      ],
+      "evidence": {
+        "licenses": [
+          {
+            "license": {
+              "id": "BSD-3-Clause"
+            }
+          }
+        ]
+      }
+    },
+    {
+      "bom-ref": "pkg:golang/github.com/rickb777/plural@v1.4.7?type=module",
+      "type": "library",
+      "name": "github.com/rickb777/plural",
+      "version": "v1.4.7",
+      "scope": "required",
+      "hashes": [
+        {
+          "alg": "SHA-256",
+          "content": "ac1440c69f5a4c56335932d6204fd44f029c6aa492015da697b68e505629006a"
+        }
+      ],
+      "purl": "pkg:golang/github.com/rickb777/plural@v1.4.7?goarch=amd64\u0026goos=linux\u0026type=module",
+      "externalReferences": [
+        {
+          "url": "https://github.com/rickb777/plural",
+          "type": "vcs"
+        }
+      ],
+      "evidence": {
+        "licenses": [
+          {
+            "license": {
+              "id": "BSD-3-Clause"
+            }
+          }
+        ]
+      }
+    },
+    {
+      "bom-ref": "pkg:golang/gitlab.com/c0b/go-ordered-json@v0.0.0-20201030195603-febf46534d5a?type=module",
+      "type": "library",
+      "name": "gitlab.com/c0b/go-ordered-json",
+      "version": "v0.0.0-20201030195603-febf46534d5a",
+      "scope": "required",
+      "hashes": [
+        {
+          "alg": "SHA-256",
+          "content": "0f1a69c45291a89f160faa09dfe65728363488c38d403979513836693c8787c9"
+        }
+      ],
+      "purl": "pkg:golang/gitlab.com/c0b/go-ordered-json@v0.0.0-20201030195603-febf46534d5a?goarch=amd64\u0026goos=linux\u0026type=module",
+      "evidence": {
+        "licenses": [
+          {
+            "license": {
+              "id": "MIT"
+            }
+          }
+        ]
+      }
+    },
+    {
+      "bom-ref": "pkg:golang/golang.org/x/net@v0.58.0?type=module",
+      "type": "library",
+      "name": "golang.org/x/net",
+      "version": "v0.58.0",
+      "scope": "required",
+      "hashes": [
+        {
+          "alg": "SHA-256",
+          "content": "ca7586eeba988b871ca5312e3d9d901961e4b5510cf433028fdcb30c4d10ed3a"
+        }
+      ],
+      "purl": "pkg:golang/golang.org/x/net@v0.58.0?goarch=amd64\u0026goos=linux\u0026type=module",
+      "evidence": {
+        "licenses": [
+          {
+            "license": {
+              "id": "BSD-3-Clause"
+            }
+          }
+        ]
+      }
+    },
+    {
+      "bom-ref": "pkg:golang/golang.org/x/sys@v0.47.0?type=module",
+      "type": "library",
+      "name": "golang.org/x/sys",
+      "version": "v0.47.0",
+      "scope": "required",
+      "hashes": [
+        {
+          "alg": "SHA-256",
+          "content": "a3b5c63af6500800c1410e18ed536ad9d456411ec998e516f0ac71e19b0d816b"
+        }
+      ],
+      "purl": "pkg:golang/golang.org/x/sys@v0.47.0?goarch=amd64\u0026goos=linux\u0026type=module",
+      "evidence": {
+        "licenses": [
+          {
+            "license": {
+              "id": "BSD-3-Clause"
+            }
+          }
+        ]
+      }
+    }
+  ],
+  "dependencies": [
+    {
+      "ref": "pkg:golang/github.com/ruisantox/CarVirtualCharger@v0.0.0-20261220204156-847f3afd1ae1?type=module",
+      "dependsOn": [
+        "pkg:golang/github.com/enbility/eebus-go@v0.8.0?type=module",
+        "pkg:golang/github.com/enbility/ship-go@v0.7.0?type=module",
+        "pkg:golang/github.com/enbility/spine-go@v0.8.0?type=module"
+      ]
+    },
+    {
+      "ref": "pkg:golang/github.com/enbility/eebus-go@v0.8.0?type=module",
+      "dependsOn": [
+        "pkg:golang/github.com/enbility/go-avahi@v1.1.0?type=module",
+        "pkg:golang/github.com/enbility/ship-go@v0.7.0?type=module",
+        "pkg:golang/github.com/enbility/spine-go@v0.8.0?type=module",
+        "pkg:golang/github.com/enbility/zeroconf/v3@v3.0.0?type=module",
+        "pkg:golang/github.com/godbus/dbus/v5@v5.2.2?type=module",
+        "pkg:golang/github.com/golanguzb70/lrucache@v1.2.0?type=module",
+        "pkg:golang/github.com/gorilla/websocket@v1.5.3?type=module",
+        "pkg:golang/github.com/govalues/decimal@v0.1.36?type=module",
+        "pkg:golang/github.com/miekg/dns@v1.1.73?type=module",
+        "pkg:golang/github.com/rickb777/period@v1.0.22?type=module",
+        "pkg:golang/github.com/rickb777/plural@v1.4.7?type=module",
+        "pkg:golang/gitlab.com/c0b/go-ordered-json@v0.0.0-20201030195603-febf46534d5a?type=module",
+        "pkg:golang/golang.org/x/net@v0.58.0?type=module",
+        "pkg:golang/golang.org/x/sys@v0.47.0?type=module"
+      ]
+    },
+    {
+      "ref": "pkg:golang/github.com/enbility/go-avahi@v1.1.0?type=module",
+      "dependsOn": [
+        "pkg:golang/github.com/godbus/dbus/v5@v5.2.2?type=module"
+      ]
+    },
+    {
+      "ref": "pkg:golang/github.com/enbility/ship-go@v0.7.0?type=module",
+      "dependsOn": [
+        "pkg:golang/github.com/enbility/go-avahi@v1.1.0?type=module",
+        "pkg:golang/github.com/enbility/zeroconf/v3@v3.0.0?type=module",
+        "pkg:golang/github.com/godbus/dbus/v5@v5.2.2?type=module",
+        "pkg:golang/github.com/gorilla/websocket@v1.5.3?type=module",
+        "pkg:golang/github.com/miekg/dns@v1.1.73?type=module",
+        "pkg:golang/gitlab.com/c0b/go-ordered-json@v0.0.0-20201030195603-febf46534d5a?type=module",
+        "pkg:golang/golang.org/x/net@v0.58.0?type=module",
+        "pkg:golang/golang.org/x/sys@v0.47.0?type=module"
+      ]
+    },
+    {
+      "ref": "pkg:golang/github.com/enbility/spine-go@v0.8.0?type=module",
+      "dependsOn": [
+        "pkg:golang/github.com/enbility/ship-go@v0.7.0?type=module",
+        "pkg:golang/github.com/golanguzb70/lrucache@v1.2.0?type=module",
+        "pkg:golang/github.com/govalues/decimal@v0.1.36?type=module",
+        "pkg:golang/github.com/rickb777/period@v1.0.22?type=module",
+        "pkg:golang/github.com/rickb777/plural@v1.4.7?type=module"
+      ]
+    },
+    {
+      "ref": "pkg:golang/github.com/enbility/zeroconf/v3@v3.0.0?type=module",
+      "dependsOn": [
+        "pkg:golang/github.com/miekg/dns@v1.1.73?type=module",
+        "pkg:golang/golang.org/x/net@v0.58.0?type=module",
+        "pkg:golang/golang.org/x/sys@v0.47.0?type=module"
+      ]
+    },
+    {
+      "ref": "pkg:golang/github.com/godbus/dbus/v5@v5.2.2?type=module",
+      "dependsOn": [
+        "pkg:golang/golang.org/x/sys@v0.47.0?type=module"
+      ]
+    },
+    {
+      "ref": "pkg:golang/github.com/golanguzb70/lrucache@v1.2.0?type=module"
+    },
+    {
+      "ref": "pkg:golang/github.com/gorilla/websocket@v1.5.3?type=module"
+    },
+    {
+      "ref": "pkg:golang/github.com/govalues/decimal@v0.1.36?type=module"
+    },
+    {
+      "ref": "pkg:golang/github.com/miekg/dns@v1.1.73?type=module",
+      "dependsOn": [
+        "pkg:golang/golang.org/x/net@v0.58.0?type=module",
+        "pkg:golang/golang.org/x/sys@v0.47.0?type=module"
+      ]
+    },
+    {
+      "ref": "pkg:golang/github.com/rickb777/period@v1.0.22?type=module",
+      "dependsOn": [
+        "pkg:golang/github.com/govalues/decimal@v0.1.36?type=module",
+        "pkg:golang/github.com/rickb777/plural@v1.4.7?type=module"
+      ]
+    },
+    {
+      "ref": "pkg:golang/github.com/rickb777/plural@v1.4.7?type=module"
+    },
+    {
+      "ref": "pkg:golang/gitlab.com/c0b/go-ordered-json@v0.0.0-20201030195603-febf46534d5a?type=module"
+    },
+    {
+      "ref": "pkg:golang/golang.org/x/net@v0.58.0?type=module",
+      "dependsOn": [
+        "pkg:golang/golang.org/x/sys@v0.47.0?type=module"
+      ]
+    },
+    {
+      "ref": "pkg:golang/golang.org/x/sys@v0.47.0?type=module"
+    }
+  ]
+}

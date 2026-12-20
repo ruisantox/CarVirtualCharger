@@ -11,27 +11,27 @@ import (
 )
 
 const (
-	defaultDataDir            = "/data"
-	defaultWebPort            = 8099
-	defaultEEBUSPort          = 4712
-	defaultEEBUSDeviceName    = "PowerFlowCharger"
-	defaultEEBUSVendorCode    = "NotBurros"
-	defaultEEBUSBrand         = "PowerFlow"
-	defaultEEBUSModel         = "DataEVChargerV1"
-	defaultEEBUSSerial        = "PFC-000001"
-	defaultVolvoTokenURL      = "https://auth.volvocars.com/realms/volvocars/protocol/openid-connect/token"
-	defaultVolvoAPIBaseURL    = "https://api.volvocars.com/energy/v2"
-	defaultVolvoPollSeconds   = 20
-	defaultTeslaAuthURL       = "https://auth.tesla.com/oauth2/v3/authorize"
-	defaultTeslaTokenURL      = "https://fleet-auth.prd.vn.cloud.tesla.com/oauth2/v3/token"
-	defaultTeslaRegion        = "eu"
-	defaultTeslaPollSeconds   = 60
-	defaultShellyPollSeconds  = 10
-	defaultShellyThresholdW   = 50.0
-	defaultSinglePhaseMinW    = 1380.0
-	defaultSinglePhaseMaxW    = 3680.0
-	defaultThreePhaseMinW     = 4140.0
-	defaultThreePhaseMaxW     = 11000.0
+	defaultDataDir           = "/data"
+	defaultWebPort           = 8099
+	defaultEEBUSPort         = 4712
+	defaultEEBUSDeviceName   = "PowerFlowCharger"
+	defaultEEBUSVendorCode   = "NotBurros"
+	defaultEEBUSBrand        = "PowerFlow"
+	defaultEEBUSModel        = "DataEVChargerV1"
+	defaultEEBUSSerial       = "PFC-000001"
+	defaultVolvoTokenURL     = "https://auth.volvocars.com/realms/volvocars/protocol/openid-connect/token"
+	defaultVolvoAPIBaseURL   = "https://api.volvocars.com/energy/v2"
+	defaultVolvoPollSeconds  = 20
+	defaultTeslaAuthURL      = "https://auth.tesla.com/oauth2/v3/authorize"
+	defaultTeslaTokenURL     = "https://fleet-auth.prd.vn.cloud.tesla.com/oauth2/v3/token"
+	defaultTeslaRegion       = "eu"
+	defaultTeslaPollSeconds  = 60
+	defaultShellyPollSeconds = 10
+	defaultShellyThresholdW  = 50.0
+	defaultSinglePhaseMinW   = 1380.0
+	defaultSinglePhaseMaxW   = 3680.0
+	defaultThreePhaseMinW    = 4140.0
+	defaultThreePhaseMaxW    = 11000.0
 )
 
 type Config struct {
@@ -383,6 +383,24 @@ func teslaAPIBaseForRegion(region string) string {
 	}
 }
 
+// inspectTokenFile parses a persisted token JSON file and reports whether it
+// contains a non-empty access token or refresh token. Empty or corrupt files
+// return (false, false).
+func inspectTokenFile(path string) (hasAccess, hasRefresh bool) {
+	raw, err := os.ReadFile(path)
+	if err != nil || len(raw) == 0 {
+		return false, false
+	}
+	var tf struct {
+		AccessToken  string `json:"access_token"`
+		RefreshToken string `json:"refresh_token"`
+	}
+	if err := json.Unmarshal(raw, &tf); err != nil {
+		return false, false
+	}
+	return strings.TrimSpace(tf.AccessToken) != "", strings.TrimSpace(tf.RefreshToken) != ""
+}
+
 func (c Config) TeslaConfigured() (bool, string) {
 	if !c.EnableTesla {
 		return false, "disabled (ENABLE_TESLA=false)"
@@ -391,10 +409,9 @@ func (c Config) TeslaConfigured() (bool, string) {
 	if c.TeslaVIN == "" {
 		missing = append(missing, "TESLA_VIN")
 	}
-	_, tokenFileErr := os.Stat(c.TeslaTokenFile())
-	hasTokenFile := tokenFileErr == nil
-	hasRefreshAuth := (c.TeslaRefreshToken != "" || hasTokenFile) && c.TeslaClientID != "" && c.TeslaClientSecret != ""
-	hasDirectToken := c.TeslaAccessToken != ""
+	fileHasAccess, fileHasRefresh := inspectTokenFile(c.TeslaTokenFile())
+	hasRefreshAuth := (c.TeslaRefreshToken != "" || fileHasRefresh) && c.TeslaClientID != "" && c.TeslaClientSecret != ""
+	hasDirectToken := c.TeslaAccessToken != "" || fileHasAccess
 	if !hasRefreshAuth && !hasDirectToken {
 		missing = append(missing, "TESLA_REFRESH_TOKEN+TESLA_CLIENT_ID+TESLA_CLIENT_SECRET (or TESLA_ACCESS_TOKEN)")
 	}
@@ -416,10 +433,9 @@ func (c Config) VolvoConfigured() (bool, string) {
 		missing = append(missing, "VOLVO_API_KEY")
 	}
 
-	_, tokenFileErr := os.Stat(c.VolvoTokenFile())
-	hasTokenFile := tokenFileErr == nil
-	hasRefreshAuth := (c.VolvoRefreshToken != "" || hasTokenFile) && c.VolvoClientID != "" && c.VolvoClientSecret != ""
-	hasDirectToken := c.VolvoAccessToken != ""
+	fileHasAccess, fileHasRefresh := inspectTokenFile(c.VolvoTokenFile())
+	hasRefreshAuth := (c.VolvoRefreshToken != "" || fileHasRefresh) && c.VolvoClientID != "" && c.VolvoClientSecret != ""
+	hasDirectToken := c.VolvoAccessToken != "" || fileHasAccess
 
 	if !hasRefreshAuth && !hasDirectToken {
 		missing = append(missing, "VOLVO_REFRESH_TOKEN+VOLVO_CLIENT_ID+VOLVO_CLIENT_SECRET (or VOLVO_ACCESS_TOKEN)")

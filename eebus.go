@@ -69,8 +69,8 @@ type EEBUSBridge struct {
 	evseDiagnosis *server.DeviceDiagnosis
 	ucMPC         *mpc.MPC
 
-	evDiagnosis   *server.DeviceDiagnosis
-	evMeasurement *server.Measurement
+	evDiagnosis    *server.DeviceDiagnosis
+	evMeasurement  *server.Measurement
 	onLimitCommand func(limitW *float64, limitA *float64, active bool)
 
 	evPowerIDs   map[model.ElectricalConnectionPhaseNameType]*model.MeasurementIdType

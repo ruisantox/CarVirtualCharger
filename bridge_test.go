@@ -347,8 +347,8 @@ func TestVolvoTokenRotationAndEnergyState(t *testing.T) {
 	if err != nil {
 		t.Fatalf("NewVolvoPoller restart failed: %v", err)
 	}
-	if poller2.tokens.RefreshToken != "refresh-rotated-3" {
-		t.Fatalf("expected restarted poller to load refresh-rotated-3, got %q", poller2.tokens.RefreshToken)
+	if poller2.auth.tokens.RefreshToken != "refresh-rotated-3" {
+		t.Fatalf("expected restarted poller to load refresh-rotated-3, got %q", poller2.auth.tokens.RefreshToken)
 	}
 }
 
@@ -1132,4 +1132,3 @@ func TestSessionStoreHomeAwayAndCSV(t *testing.T) {
 		t.Fatalf("expected away session to be deleted")
 	}
 }
-

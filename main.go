@@ -12,7 +12,7 @@ import (
 	"github.com/enbility/spine-go/model"
 )
 
-const appVersion = "1.9.4"
+const appVersion = "2.0.0"
 
 type ServiceMeta struct {
 	Name          string    `json:"name"`
@@ -59,6 +59,8 @@ type BridgeTelemetry struct {
 	OperatingState          model.DeviceDiagnosisOperatingStateType `json:"operating_state"`
 	OperatingLabel          string                                  `json:"operating_label"`
 	PowerW                  float64                                 `json:"power_w"`
+	PowerSource             string                                  `json:"power_source,omitempty"`
+	CarProvider             string                                  `json:"car_provider,omitempty"`
 	PhasePowersW            map[string]float64                      `json:"phase_powers_w"`
 	PhaseCurrentsA          map[string]float64                      `json:"phase_currents_a"`
 	PhaseVoltagesV          map[string]float64                      `json:"phase_voltages_v"`
@@ -124,8 +126,11 @@ type AppState struct {
 	lastVictronCommandAt   *time.Time
 	lastVictronCommandNote string
 
-	sessionStore *SessionStore
-	telemetry    BridgeTelemetry
+	sessionStore   *SessionStore
+	powerEstimator PowerEstimator
+	carProviderID  string
+	nowFn          func() time.Time
+	telemetry      BridgeTelemetry
 }
 
 func NewAppState(cfg Config) *AppState {
@@ -133,6 +138,13 @@ func NewAppState(cfg Config) *AppState {
 	deviceName := cfg.EEBUSDeviceName
 	if deviceName == "" {
 		deviceName = cfg.EEBUSModel
+	}
+	carProviderID := ""
+	switch {
+	case cfg.EnableVolvo:
+		carProviderID = "volvo"
+	case cfg.EnableTesla:
+		carProviderID = "tesla"
 	}
 	st := &AppState{
 		cfg:       cfg,
@@ -145,9 +157,9 @@ func NewAppState(cfg Config) *AppState {
 				Detail:     "Initializing EEBUS virtual EVSE",
 			},
 			Phase2Volvo: ModuleStatus{
-				Enabled: cfg.EnableVolvo,
+				Enabled: cfg.EnableVolvo || cfg.EnableTesla,
 				Status:  "disabled",
-				Detail:  "ENABLE_VOLVO=false",
+				Detail:  "Car API disabled",
 			},
 			Phase3Shelly: ModuleStatus{
 				Enabled: cfg.EnableShelly,
@@ -169,6 +181,9 @@ func NewAppState(cfg Config) *AppState {
 			UseCases:        []string{"EVSECC", "EVCC", "EVCEM", "EVSOC", "MPC"},
 		},
 		victronControlEnabled: false,
+		powerEstimator:        DefaultPowerEstimator{},
+		carProviderID:         carProviderID,
+		nowFn:                 func() time.Time { return time.Now().UTC() },
 	}
 	st.recomputeLocked()
 	return st
@@ -238,18 +253,45 @@ func (s *AppState) SetDiscoveredServices(services []DiscoveredService) {
 	s.eebus.DiscoveredServices = services
 }
 
-func (s *AppState) UpdateVolvo(st VolvoState) BridgeTelemetry {
+func (s *AppState) SetCarProvider(providerID string) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	s.carProviderID = providerID
+	s.recomputeLocked()
+}
+
+func (s *AppState) activeProviderLabelLocked() string {
+	switch s.carProviderID {
+	case "tesla":
+		return "Tesla"
+	case "volvo":
+		return "Volvo"
+	default:
+		return "Car"
+	}
+}
+
+func (s *AppState) UpdateCar(providerName string, st CarState) BridgeTelemetry {
 	s.mu.Lock()
 	defer s.mu.Unlock()
 
 	if st.Available {
 		s.volvoState = st
 		s.modules.Phase2Volvo.Status = "running"
-		s.modules.Phase2Volvo.Detail = "Polling Volvo Energy API v2"
+		switch providerName {
+		case "Tesla":
+			s.modules.Phase2Volvo.Detail = "Polling Tesla Fleet API"
+		case "Volvo":
+			s.modules.Phase2Volvo.Detail = "Polling Volvo Energy API v2"
+		default:
+			s.modules.Phase2Volvo.Detail = "Polling Car API"
+		}
 	} else {
-		// Preserve last known vehicle values on transient API failure
+		// Preserve last known vehicle values on transient API failure (staleness
+		// check in FuseTelemetry expires them after sustained outages).
 		s.volvoState.LastPollAt = st.LastPollAt
 		s.volvoState.LastError = st.LastError
+		s.volvoState.PollMode = st.PollMode
 		if s.modules.Phase2Volvo.Status == "running" || s.modules.Phase2Volvo.Status == "starting" {
 			s.modules.Phase2Volvo.Status = "degraded"
 			s.modules.Phase2Volvo.Detail = st.LastError
@@ -257,6 +299,13 @@ func (s *AppState) UpdateVolvo(st VolvoState) BridgeTelemetry {
 	}
 
 	return s.recomputeLocked()
+}
+
+func (s *AppState) UpdateVolvo(st VolvoState) BridgeTelemetry {
+	s.mu.Lock()
+	label := s.activeProviderLabelLocked()
+	s.mu.Unlock()
+	return s.UpdateCar(label, st)
 }
 
 func (s *AppState) UpdateShelly(st ShellyState) BridgeTelemetry {
@@ -444,223 +493,58 @@ func copyFloatMap(src map[string]float64) map[string]float64 {
 	return dst
 }
 
-// staleCarDataAfter is how long car API data stays trusted after the last successful poll.
-const staleCarDataAfter = 10 * time.Minute
-
 func (s *AppState) recomputeLocked() BridgeTelemetry {
-	volvoEnabled := s.cfg.EnableVolvo && s.modules.Phase2Volvo.Configured
+	carEnabled := (s.cfg.EnableVolvo || s.cfg.EnableTesla) && s.modules.Phase2Volvo.Enabled && s.modules.Phase2Volvo.Configured
 	shellyEnabled := s.cfg.EnableShelly && s.modules.Phase3Shelly.Configured
 
-	t := BridgeTelemetry{
-		OperatingState: model.DeviceDiagnosisOperatingStateTypeStandby,
-		OperatingLabel: "Standby (Idle)",
-		PhasePowersW:   map[string]float64{"a": 0, "b": 0, "c": 0},
-		PhaseCurrentsA: map[string]float64{"a": 0, "b": 0, "c": 0},
-		PhaseVoltagesV: map[string]float64{"a": 0, "b": 0, "c": 0},
+	activePoll := s.cfg.VolvoPollInterval
+	idlePoll := defaultVolvoIdlePollInterval
+	if s.carProviderID == "tesla" {
+		activePoll = s.cfg.TeslaPollInterval
+		idlePoll = defaultTeslaIdlePollInterval
 	}
 
-	if volvoEnabled {
-		t.ChargerConnectionStatus = s.volvoState.ChargerConnectionStatus
-		t.ChargingStatus = s.volvoState.ChargingStatus
-		t.ChargingType = s.volvoState.ChargingType
-		if s.volvoState.BatteryChargeLevel != nil {
-			v := *s.volvoState.BatteryChargeLevel
-			t.SocPercent = &v
-		}
-		if s.volvoState.TargetSocPercent != nil {
-			v := *s.volvoState.TargetSocPercent
-			t.TargetSocPercent = &v
-		}
-		if s.volvoState.EstimatedChargeMinutes != nil {
-			v := *s.volvoState.EstimatedChargeMinutes
-			t.EstimatedChargeMinutes = &v
-		}
-		if s.volvoState.ChargingCurrentLimitA != nil {
-			v := *s.volvoState.ChargingCurrentLimitA
-			t.ChargingCurrentLimitA = &v
-		}
-		if s.volvoState.ChargingPowerW != nil {
-			v := *s.volvoState.ChargingPowerW
-			t.CarPowerW = &v
-		}
-		if s.volvoState.ElectricRangeKm != nil {
-			v := *s.volvoState.ElectricRangeKm
-			t.ElectricRangeKm = &v
-		}
-		t.LastVolvoPollAt = s.volvoState.LastPollAt
-		t.LastVolvoError = s.volvoState.LastError
-		t.CarPollMode = s.volvoState.PollMode
+	now := time.Now().UTC()
+	if s.nowFn != nil {
+		now = s.nowFn().UTC()
 	}
 
-	if shellyEnabled {
-		t.TotalEnergyWh = s.shellyState.TotalEnergyWh
-		t.PhaseVoltagesV = copyFloatMap(s.shellyState.PhaseVoltagesV)
-		t.LastShellyPollAt = s.shellyState.LastPollAt
-		t.LastShellyError = s.shellyState.LastError
-	}
+	out := FuseTelemetry(FusionInput{
+		Now:                    now,
+		CarEnabled:             carEnabled,
+		CarProviderID:          s.carProviderID,
+		CarActivePollInterval:  activePoll,
+		CarIdlePollInterval:    idlePoll,
+		CarState:               s.volvoState,
+		ShellyEnabled:          shellyEnabled,
+		ShellySinglePhase:      s.cfg.ShellySinglePhase,
+		ShellyActiveThreshold:  s.cfg.ShellyActiveThreshold,
+		ShellyState:            s.shellyState,
+		MinPowerW:              s.cfg.EEBUSMinPowerW,
+		MaxPowerW:              s.cfg.EEBUSMaxPowerW,
+		ManualHomeCharge:       s.manualHomeCharge,
+		VictronControlEnabled:  s.victronControlEnabled,
+		LastVictronLimitW:      s.lastVictronLimitW,
+		LastVictronLimitA:      s.lastVictronLimitA,
+		LastVictronCommandAt:   s.lastVictronCommandAt,
+		LastVictronCommandNote: s.lastVictronCommandNote,
+		HasSessionStart:        s.hasSessionStart,
+		SessionStartWh:         s.sessionStartWh,
+		WasHomeCharging:        s.wasHomeCharging,
+	}, s.powerEstimator)
 
-	volvoUsable := s.volvoState.Available
-	if volvoUsable && s.volvoState.LastSuccessAt != nil && time.Since(*s.volvoState.LastSuccessAt) > staleCarDataAfter {
-		volvoUsable = false // car API has been failing too long; do not trust old values
-	}
-	volvoPlugged := volvoEnabled && volvoUsable && s.volvoState.ChargerConnectionStatus == "CONNECTED"
-	volvoCharging := volvoEnabled && volvoUsable && s.volvoState.ChargingStatus == "CHARGING"
-	shellyActivePower := shellyEnabled && s.shellyState.Available && s.shellyState.PowerW > s.cfg.ShellyActiveThreshold
-
-	switch {
-	case !volvoEnabled && !shellyEnabled:
-		t.Mode = "phase1_test"
-		t.OperatingState = model.DeviceDiagnosisOperatingStateTypeStandby
-		t.OperatingLabel = "Standby (Idle)"
-
-	case !volvoEnabled && shellyEnabled:
-		t.Mode = "shelly_only"
-		if shellyActivePower {
-			t.HomeChargingActive = true
-			t.CarConnected = true
-			t.CarCharging = true
-			t.OperatingState = model.DeviceDiagnosisOperatingStateTypeNormalOperation
-			t.OperatingLabel = "Charging (Shelly Meter)"
-			t.PowerW = s.shellyState.PowerW
-			t.PhasePowersW = copyFloatMap(s.shellyState.PhasePowersW)
-			t.PhaseCurrentsA = copyFloatMap(s.shellyState.PhaseCurrentsA)
-		} else {
-			t.OperatingState = model.DeviceDiagnosisOperatingStateTypeStandby
-			t.OperatingLabel = "Standby"
-		}
-
-	case volvoEnabled && !shellyEnabled:
-		t.Mode = "volvo_only"
-		t.CarConnected = volvoPlugged
-		t.CarCharging = volvoCharging
-		if s.manualHomeCharge {
-			t.CarConnected = true
-			t.PublicChargerIgnored = false
-			if !volvoUsable {
-				// No fresh Car API state yet: trust the user's manual Charge toggle
-				t.HomeChargingActive = true
-				t.CarCharging = true
-				t.OperatingState = model.DeviceDiagnosisOperatingStateTypeNormalOperation
-				t.OperatingLabel = "Charging (Home Session)"
-			} else if volvoCharging {
-				t.HomeChargingActive = true
-				t.CarCharging = true
-				t.OperatingState = model.DeviceDiagnosisOperatingStateTypeNormalOperation
-				t.OperatingLabel = "Charging (Home · Car API)"
-			} else {
-				// Stay armed at home when paused/idle — an external controller may
-				// be pausing charging, so only pressing Off ends the home session.
-				t.HomeChargingActive = false
-				t.CarCharging = false
-				t.OperatingState = model.DeviceDiagnosisOperatingStateTypeStandby
-				t.OperatingLabel = "Paused / Waiting (At Home)"
-			}
-		} else if volvoCharging {
-			t.HomeChargingActive = false
-			t.PublicChargerIgnored = true
-			t.OperatingState = model.DeviceDiagnosisOperatingStateTypeStandby
-			t.OperatingLabel = "Charging Away (Press Charge if Home)"
-		} else if volvoPlugged {
-			t.HomeChargingActive = false
-			t.OperatingState = model.DeviceDiagnosisOperatingStateTypeStandby
-			t.OperatingLabel = "Plugged (Press Charge if Home)"
-		} else {
-			t.HomeChargingActive = false
-			t.OperatingState = model.DeviceDiagnosisOperatingStateTypeStandby
-			t.OperatingLabel = "Standby"
-		}
-
-	case volvoEnabled && shellyEnabled:
-		t.Mode = "volvo_and_shelly"
-		if shellyActivePower {
-			t.HomeChargingActive = true
-			t.CarConnected = true
-			t.CarCharging = true
-			t.OperatingState = model.DeviceDiagnosisOperatingStateTypeNormalOperation
-			t.OperatingLabel = "Charging (Home)"
-			t.PowerW = s.shellyState.PowerW
-			t.PhasePowersW = copyFloatMap(s.shellyState.PhasePowersW)
-			t.PhaseCurrentsA = copyFloatMap(s.shellyState.PhaseCurrentsA)
-		} else if volvoCharging || s.volvoState.ChargingType == "DC" {
-			t.PublicChargerIgnored = true
-			t.HomeChargingActive = false
-			t.CarConnected = false
-			t.CarCharging = false
-			t.OperatingState = model.DeviceDiagnosisOperatingStateTypeStandby
-			t.OperatingLabel = "Standby (Public Charger Ignored)"
-		} else if volvoPlugged {
-			t.CarConnected = true
-			t.OperatingState = model.DeviceDiagnosisOperatingStateTypeStandby
-			t.OperatingLabel = "Standby (Plugged at Home)"
-		} else {
-			t.OperatingState = model.DeviceDiagnosisOperatingStateTypeStandby
-			t.OperatingLabel = "Standby"
-		}
-	}
-
-	if s.manualHomeCharge && !shellyActivePower && !volvoEnabled {
-		t.HomeChargingActive = true
-		t.CarConnected = true
-		t.CarCharging = true
-		t.PublicChargerIgnored = false
-		t.OperatingState = model.DeviceDiagnosisOperatingStateTypeNormalOperation
-		t.OperatingLabel = "Charging (Home Session)"
-	}
-
-	// If no Shelly meter is active, feed real car chargingPower (W) to Victron GX
-	if !shellyActivePower && t.HomeChargingActive && volvoEnabled && s.volvoState.ChargingPowerW != nil && *s.volvoState.ChargingPowerW > 0 {
-		powerW := *s.volvoState.ChargingPowerW
-		t.PowerW = powerW
-		if s.cfg.ShellySinglePhase {
-			t.PhasePowersW = map[string]float64{"a": powerW, "b": 0, "c": 0}
-			t.PhaseCurrentsA = map[string]float64{"a": powerW / 230.0, "b": 0, "c": 0}
-			t.PhaseVoltagesV = map[string]float64{"a": 230.0, "b": 0, "c": 0}
-		} else {
-			perPhaseW := powerW / 3.0
-			perPhaseA := perPhaseW / 230.0
-			t.PhasePowersW = map[string]float64{"a": perPhaseW, "b": perPhaseW, "c": perPhaseW}
-			t.PhaseCurrentsA = map[string]float64{"a": perPhaseA, "b": perPhaseA, "c": perPhaseA}
-			t.PhaseVoltagesV = map[string]float64{"a": 230.0, "b": 230.0, "c": 230.0}
-		}
-	}
-
-	t.ManualHomeCharge = s.manualHomeCharge
-	t.VictronControlEnabled = s.victronControlEnabled
-	if s.lastVictronLimitW != nil {
-		v := *s.lastVictronLimitW
-		t.LastVictronLimitW = &v
-	}
-	if s.lastVictronLimitA != nil {
-		v := *s.lastVictronLimitA
-		t.LastVictronLimitA = &v
-	}
-	if s.lastVictronCommandAt != nil {
-		v := *s.lastVictronCommandAt
-		t.LastVictronCommandAt = &v
-	}
-	t.LastVictronCommandNote = s.lastVictronCommandNote
-
-	if shellyEnabled && s.shellyState.Available {
-		if t.HomeChargingActive && !s.wasHomeCharging {
-			s.hasSessionStart = true
-			s.sessionStartWh = s.shellyState.TotalEnergyWh
-		}
-		if s.hasSessionStart {
-			delta := s.shellyState.TotalEnergyWh - s.sessionStartWh
-			if delta > 0 {
-				t.SessionEnergyWh = delta
-			}
-		}
-	}
+	t := out.Telemetry
+	s.hasSessionStart = out.HasSessionStart
+	s.sessionStartWh = out.SessionStartWh
 	if s.sessionStore != nil {
-		sessID, sessSec, sessWh := s.sessionStore.Update(t, time.Now().UTC())
+		sessID, sessSec, sessWh := s.sessionStore.Update(t, now)
 		t.ActiveSessionID = sessID
 		t.ActiveSessionSeconds = sessSec
 		if t.SessionEnergyWh == 0 && sessWh > 0 {
 			t.SessionEnergyWh = sessWh
 		}
 	}
-	s.wasHomeCharging = t.HomeChargingActive
+	s.wasHomeCharging = out.WasHomeCharging
 
 	s.telemetry = t
 	return cloneTelemetry(t)
@@ -686,6 +570,9 @@ func main() {
 		}
 		sessionStore.SetVehicleLabel(label)
 	case cfg.EnableVolvo:
+		if cfg.EnableTesla {
+			logger.Warnf("core", "Both ENABLE_VOLVO and ENABLE_TESLA are true; using Volvo as primary Car API provider (disable one to avoid ambiguity)")
+		}
 		label := "Volvo"
 		if len(cfg.VolvoVIN) >= 4 {
 			label = "Volvo · " + cfg.VolvoVIN[len(cfg.VolvoVIN)-4:]
@@ -698,13 +585,17 @@ func main() {
 	logger.Infof("core", "Loaded control state (victron_control=%v, manual_home_charge=%v)",
 		savedControl.VictronControlEnabled, savedControl.ManualHomeCharge)
 
-	carController := VolvoReadOnlyController{}
+	var carController CarController = VolvoReadOnlyController{}
+	if cfg.EnableTesla && !cfg.EnableVolvo {
+		carController = ReadOnlyCarController{ProviderName: "Tesla Fleet API"}
+	}
 
 	bridge, err := NewEEBUSBridge(cfg, logger, state)
 	if err != nil {
 		logger.Errorf("eebus", "Failed to initialize EEBUS bridge: %v", err)
 		os.Exit(1)
 	}
+	var sink TelemetrySink = bridge
 	state.SetEEBUSIdentity(bridge.SKI(), bridge.ShipID(), bridge.MDNSServiceName())
 
 	if err := bridge.Start(); err != nil {
@@ -717,7 +608,7 @@ func main() {
 	pushTelemetry := func(t BridgeTelemetry) {
 		applyMu.Lock()
 		defer applyMu.Unlock()
-		if err := bridge.ApplyTelemetry(t); err != nil {
+		if err := sink.ApplyTelemetry(t); err != nil {
 			logger.Warnf("eebus", "Failed to push telemetry to SPINE model: %v", err)
 		}
 	}
@@ -820,14 +711,21 @@ func main() {
 			},
 		)
 	}
+	var activeCar CarProvider
+	switch {
+	case cfg.EnableVolvo && volvoPoller != nil:
+		activeCar = volvoPoller
+	case cfg.EnableTesla && !cfg.EnableVolvo && teslaPoller != nil:
+		activeCar = teslaPoller
+	}
 	webServer.SetChargeHandler(func(active bool) BridgeTelemetry {
 		t := state.SetManualHomeCharge(active)
 		if err := saveControlState(cfg.DataDir, state.ControlState()); err != nil {
 			logger.Warnf("core", "Failed to save control state: %v", err)
 		}
 		pushTelemetry(t)
-		if volvoPoller != nil {
-			volvoPoller.TriggerPoll()
+		if activeCar != nil {
+			activeCar.TriggerPoll()
 		}
 		logger.Infof("core", "Manual home charging session set to %v", active)
 		return t
@@ -838,8 +736,8 @@ func main() {
 			logger.Warnf("core", "Failed to save control state: %v", err)
 		}
 		pushTelemetry(t)
-		if volvoPoller != nil {
-			volvoPoller.TriggerPoll()
+		if activeCar != nil {
+			activeCar.TriggerPoll()
 		}
 		logger.Infof("core", "Victron ESS control set to %v", enabled)
 		return t
@@ -873,80 +771,49 @@ func main() {
 
 	var wg sync.WaitGroup
 
-	if cfg.EnableTesla && !cfg.EnableVolvo {
-		if teslaPoller == nil {
-			state.SetPhase2Status(true, false, "error", "Failed to initialize Tesla poller")
-		} else if teslaOK, teslaReason := cfg.TeslaConfigured(); !teslaOK && cfg.TeslaVIN != "" {
-			logger.Infof("tesla", "Car Tesla waiting for Test Access Token or OAuth2 login in Web UI")
+	// Unified Car API poller startup (Volvo Energy API v2 or Tesla Fleet API)
+	startCarPoller := func(car CarProvider, ok bool, reason string, canWaitForUI bool) {
+		mod := car.ProviderID()
+		label := car.DisplayName()
+		if !ok && canWaitForUI {
+			logger.Infof(mod, "Car %s waiting for Test Access Token or OAuth2 login in Web UI", label)
 			state.SetPhase2Status(true, true, "unconfigured", "Paste a Test Access Token or complete OAuth2 login in the Web UI")
-			wg.Add(1)
-			go func() {
-				defer wg.Done()
-				teslaPoller.RunAdaptive(ctx, func() bool {
-					t := state.CurrentTelemetry()
-					return t.HomeChargingActive || t.ManualHomeCharge
-				}, func(st VolvoState) {
-					t := state.UpdateVolvo(st)
-					pushTelemetry(t)
-				})
-			}()
-		} else if !teslaOK {
-			logger.Warnf("tesla", "Car Tesla enabled but unconfigured (%s); degrading gracefully", teslaReason)
-			state.SetPhase2Status(true, false, "unconfigured", teslaReason)
+		} else if !ok {
+			logger.Warnf(mod, "Car %s enabled but unconfigured (%s); degrading gracefully", label, reason)
+			state.SetPhase2Status(true, false, "unconfigured", reason)
+			return
 		} else {
-			state.SetPhase2Status(true, true, "starting", "Starting Tesla Fleet API poller")
-			wg.Add(1)
-			go func() {
-				defer wg.Done()
-				teslaPoller.RunAdaptive(ctx, func() bool {
-					t := state.CurrentTelemetry()
-					return t.HomeChargingActive || t.ManualHomeCharge
-				}, func(st VolvoState) {
-					t := state.UpdateVolvo(st)
-					pushTelemetry(t)
-				})
-			}()
+			state.SetPhase2Status(true, true, "starting", fmt.Sprintf("Starting %s poller", label))
 		}
+		wg.Add(1)
+		go func() {
+			defer wg.Done()
+			car.RunAdaptive(ctx, func() bool {
+				t := state.CurrentTelemetry()
+				return t.HomeChargingActive || t.ManualHomeCharge
+			}, func(st CarState) {
+				t := state.UpdateCar(label, st)
+				pushTelemetry(t)
+			})
+		}()
 	}
 
-	// Optional Car API (Volvo Energy API v2) with adaptive polling
-	if cfg.EnableTesla && !cfg.EnableVolvo {
-		// Tesla Fleet API is active as the primary Car API provider.
-	} else if !cfg.EnableVolvo {
-		logger.Infof("volvo", "Car (Volvo) module disabled (ENABLE_VOLVO=false)")
+	switch {
+	case !cfg.EnableVolvo && !cfg.EnableTesla:
+		logger.Infof("volvo", "Car API module disabled (ENABLE_VOLVO=false, ENABLE_TESLA=false)")
 		state.SetPhase2Status(false, false, "disabled", "disabled (ENABLE_VOLVO=false)")
-	} else if volvoPoller == nil {
-		state.SetPhase2Status(true, false, "error", "Failed to initialize Volvo poller")
-	} else if volvoOK, volvoReason := cfg.VolvoConfigured(); !volvoOK && cfg.VolvoVIN != "" && cfg.VolvoAPIKey != "" {
-		logger.Infof("volvo", "Car (Volvo) waiting for Test Access Token or OAuth2 login in Web UI")
-		state.SetPhase2Status(true, true, "unconfigured", "Paste a Test Access Token or complete OAuth2 login in the Web UI")
-		wg.Add(1)
-		go func() {
-			defer wg.Done()
-			volvoPoller.RunAdaptive(ctx, func() bool {
-				t := state.CurrentTelemetry()
-				return t.HomeChargingActive || t.ManualHomeCharge
-			}, func(st VolvoState) {
-				t := state.UpdateVolvo(st)
-				pushTelemetry(t)
-			})
-		}()
-	} else if !volvoOK {
-		logger.Warnf("volvo", "Car (Volvo) module enabled but unconfigured (%s); degrading gracefully", volvoReason)
-		state.SetPhase2Status(true, false, "unconfigured", volvoReason)
-	} else {
-		state.SetPhase2Status(true, true, "starting", "Starting Volvo poller")
-		wg.Add(1)
-		go func() {
-			defer wg.Done()
-			volvoPoller.RunAdaptive(ctx, func() bool {
-				t := state.CurrentTelemetry()
-				return t.HomeChargingActive || t.ManualHomeCharge
-			}, func(st VolvoState) {
-				t := state.UpdateVolvo(st)
-				pushTelemetry(t)
-			})
-		}()
+	case activeCar == nil:
+		if cfg.EnableVolvo {
+			state.SetPhase2Status(true, false, "error", "Failed to initialize Volvo poller")
+		} else {
+			state.SetPhase2Status(true, false, "error", "Failed to initialize Tesla poller")
+		}
+	case cfg.EnableVolvo:
+		ok, reason := cfg.VolvoConfigured()
+		startCarPoller(activeCar, ok, reason, cfg.VolvoVIN != "" && cfg.VolvoAPIKey != "")
+	default:
+		ok, reason := cfg.TeslaConfigured()
+		startCarPoller(activeCar, ok, reason, cfg.TeslaVIN != "")
 	}
 
 	// Legacy/optional power meter poller (hidden from UI & docs)
@@ -957,7 +824,7 @@ func main() {
 		logger.Warnf("shelly", "Phase 3 Shelly module enabled but unconfigured (%s); degrading gracefully", shellyReason)
 		state.SetPhase3Status(true, false, "unconfigured", shellyReason)
 	} else {
-		shellyPoller := NewShellyPoller(cfg, logger, nil)
+		var shellyPoller PowerMeter = NewShellyPoller(cfg, logger, nil)
 		state.SetPhase3Status(true, true, "starting", "Starting Shelly poller")
 		wg.Add(1)
 		go func() {
