@@ -1,5 +1,5 @@
 name: "PowerFlowCharger EEBUS Bridge"
-version: "1.5.2"
+version: "1.5.3"
 slug: "powerflow_charger"
 description: "NotBurros PowerFlow virtual EEBUS EVSE bridge — tested with Victron GX (Venus OS v3.80+) & Volvo (Tesla coming soon)."
 url: "https://github.com/ruisantox/CarVirtualCharger"
@@ -32,6 +32,7 @@ options:
   volvo_client_id: ""
   volvo_client_secret: ""
   volvo_refresh_token: ""
+  volvo_access_token: ""
   volvo_poll_interval_seconds: 60
   enable_shelly: false
   shelly_ip: ""
@@ -53,6 +54,7 @@ schema:
   volvo_client_id: "str?"
   volvo_client_secret: "password?"
   volvo_refresh_token: "password?"
+  volvo_access_token: "password?"
   volvo_poll_interval_seconds: "int(10,3600)"
   enable_shelly: "bool"
   shelly_ip: "str?"

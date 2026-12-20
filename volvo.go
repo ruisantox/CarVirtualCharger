@@ -201,7 +201,7 @@ func (p *VolvoPoller) OAuthStatus() VolvoOAuthStatus {
 	hasRefresh := p.tokens.RefreshToken != ""
 	hasAccess := p.tokens.AccessToken != ""
 	return VolvoOAuthStatus{
-		Configured:      hasClient && (hasRefresh || hasAccess) && p.cfg.VolvoVIN != "" && p.cfg.VolvoAPIKey != "",
+		Configured:      (hasAccess || (hasClient && hasRefresh)) && p.cfg.VolvoVIN != "" && p.cfg.VolvoAPIKey != "",
 		HasClientCreds:  hasClient,
 		HasRefreshToken: hasRefresh,
 		HasAccessToken:  hasAccess,
@@ -415,6 +415,10 @@ func (p *VolvoPoller) loadTokens() error {
 		if p.tokens.RefreshToken == "" && p.cfg.VolvoRefreshToken != "" {
 			p.tokens.RefreshToken = p.cfg.VolvoRefreshToken
 			p.tokens.SourceRefreshTag = p.cfg.VolvoRefreshToken
+		}
+		if p.tokens.RefreshToken == "" && p.cfg.VolvoAccessToken != "" {
+			p.tokens.AccessToken = p.cfg.VolvoAccessToken
+			p.tokens.ExpiresAt = time.Time{}
 		}
 		if p.tokens.AccessToken == "" && p.cfg.VolvoAccessToken != "" {
 			p.tokens.AccessToken = p.cfg.VolvoAccessToken
