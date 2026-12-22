@@ -337,6 +337,22 @@ func (s *SessionStore) Update(t BridgeTelemetry, now time.Time) (string, int64, 
 	return "", 0, 0
 }
 
+// TotalHomeEnergyWh returns cumulative energy (Wh) across all stored home charging
+// sessions (including the currently active home session), providing MPC total energy
+// when no physical AC meter is configured.
+func (s *SessionStore) TotalHomeEnergyWh() float64 {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+
+	var total float64
+	for _, sess := range s.sessions {
+		if sess.AtHome && sess.EnergyWh > 0 {
+			total += sess.EnergyWh
+		}
+	}
+	return total
+}
+
 func (s *SessionStore) List() []ChargingSession {
 	s.mu.Lock()
 	defer s.mu.Unlock()

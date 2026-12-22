@@ -52,6 +52,13 @@ export default function TelemetryCards({
               <span>L3 {Math.round(telemetry.phase_powers_w.c || 0)}W</span>
             </div>
           )}
+          {telemetry.phase_currents_a && (
+            <div className="phase-breakdown">
+              <span>L1 {(telemetry.phase_currents_a.a || 0).toFixed(1)}A</span>
+              <span>L2 {(telemetry.phase_currents_a.b || 0).toFixed(1)}A</span>
+              <span>L3 {(telemetry.phase_currents_a.c || 0).toFixed(1)}A</span>
+            </div>
+          )}
         </div>
       </article>
 

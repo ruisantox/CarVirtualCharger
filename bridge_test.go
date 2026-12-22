@@ -1131,4 +1131,7 @@ func TestSessionStoreHomeAwayAndCSV(t *testing.T) {
 	if len(FilterSessions(store.List(), 0, 0, "away")) != 0 {
 		t.Fatalf("expected away session to be deleted")
 	}
+	if totalHome := store.TotalHomeEnergyWh(); totalHome < 5500 {
+		t.Fatalf("expected cumulative home energy >= 5500 Wh, got %.1f Wh", totalHome)
+	}
 }

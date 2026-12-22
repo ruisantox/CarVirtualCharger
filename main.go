@@ -12,7 +12,7 @@ import (
 	"github.com/enbility/spine-go/model"
 )
 
-const appVersion = "2.0.1"
+const appVersion = "2.0.2"
 
 type ServiceMeta struct {
 	Name          string    `json:"name"`
@@ -542,6 +542,9 @@ func (s *AppState) recomputeLocked() BridgeTelemetry {
 		t.ActiveSessionSeconds = sessSec
 		if t.SessionEnergyWh == 0 && sessWh > 0 {
 			t.SessionEnergyWh = sessWh
+		}
+		if !shellyEnabled && t.TotalEnergyWh == 0 {
+			t.TotalEnergyWh = s.sessionStore.TotalHomeEnergyWh()
 		}
 	}
 	s.wasHomeCharging = out.WasHomeCharging
