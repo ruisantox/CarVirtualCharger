@@ -12,7 +12,11 @@ import (
 	"github.com/enbility/spine-go/model"
 )
 
-const appVersion = "2.1.1"
+const (
+	appVersion               = "2.1.2"
+	eebusActivePushInterval  = 10 * time.Second
+	eebusIdlePushInterval    = 60 * time.Second
+)
 
 type ServiceMeta struct {
 	Name          string    `json:"name"`
@@ -404,6 +408,12 @@ func (s *AppState) CurrentTelemetry() BridgeTelemetry {
 	s.mu.RLock()
 	defer s.mu.RUnlock()
 	return cloneTelemetry(s.telemetry)
+}
+
+func (s *AppState) Recompute() BridgeTelemetry {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	return s.recomputeLocked()
 }
 
 func (s *AppState) Snapshot() StatusSnapshot {
@@ -839,8 +849,30 @@ func main() {
 		}()
 	}
 
-	// Push initial state immediately (Phase 1 test mode -> Standby / 0W)
+	// Push initial state immediately (Standby / 0W)
 	pushTelemetry(state.CurrentTelemetry())
+
+	// Detached periodic EEBUS publisher (10s active / 60s idle) so SPINE timestamps
+	// and integrated session/total energy stay fresh independently of Car API polling.
+	wg.Add(1)
+	go func() {
+		defer wg.Done()
+		for {
+			t := state.CurrentTelemetry()
+			interval := eebusIdlePushInterval
+			if t.HomeChargingActive || t.ManualHomeCharge || t.CarCharging {
+				interval = eebusActivePushInterval
+			}
+			timer := time.NewTimer(interval)
+			select {
+			case <-ctx.Done():
+				timer.Stop()
+				return
+			case <-timer.C:
+				pushTelemetry(state.Recompute())
+			}
+		}
+	}()
 
 	<-ctx.Done()
 	logger.Infof("core", "Shutdown signal received; stopping services cleanly")
