@@ -45,6 +45,9 @@ export default function TelemetryCards({
         <div className="metric-sub">
           <span>{telemetry.operating_label || 'Standby'}</span>
           {powerSourceLabel && <span>Source: {powerSourceLabel}</span>}
+          {telemetry.power_source && telemetry.power_source !== 'none' && telemetry.power_source !== 'meter' && (
+            <span className="oauth-meta">Power at the car (not grid/wallbox)</span>
+          )}
           {telemetry.phase_powers_w && (
             <div className="phase-breakdown">
               <span>L1 {Math.round(telemetry.phase_powers_w.a || 0)}W</span>

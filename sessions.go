@@ -172,6 +172,13 @@ func sessionPowerW(t BridgeTelemetry, atHome bool) float64 {
 	if t.CarPowerW != nil && *t.CarPowerW > 0 {
 		return *t.CarPowerW
 	}
+	if t.CarCharging && t.ChargingCurrentLimitA != nil && *t.ChargingCurrentLimitA > 0 {
+		// Away charging without chargingPower: derive nominal AC power from current limit
+		// (only when not DC fast charging).
+		if !strings.EqualFold(t.ChargingType, "DC") {
+			return 3.0 * nominalPhaseVoltageV * float64(*t.ChargingCurrentLimitA)
+		}
+	}
 	return 0
 }
 

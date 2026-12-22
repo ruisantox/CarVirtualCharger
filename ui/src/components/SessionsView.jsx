@@ -414,6 +414,7 @@ export function SessionDetailModal({
               {formatPower(selectedSession.avg_power_w || 0)} /{' '}
               {formatPower(selectedSession.peak_power_w || 0)}
             </strong>
+            <span className="oauth-meta">Power at the car (not grid)</span>
           </div>
           <div className="identity-tile">
             <span className="identity-tile-label">Battery SoC</span>
