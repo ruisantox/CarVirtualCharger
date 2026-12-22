@@ -1134,4 +1134,10 @@ func TestSessionStoreHomeAwayAndCSV(t *testing.T) {
 	if totalHome := store.TotalHomeEnergyWh(); totalHome < 5500 {
 		t.Fatalf("expected cumulative home energy >= 5500 Wh, got %.1f Wh", totalHome)
 	}
+	if len(homeOnly[0].Samples) < 2 {
+		t.Fatalf("expected home session time-series samples >= 2, got %d", len(homeOnly[0].Samples))
+	}
+	if len(awayOnly[0].Samples) < 2 {
+		t.Fatalf("expected away session time-series samples >= 2, got %d", len(awayOnly[0].Samples))
+	}
 }

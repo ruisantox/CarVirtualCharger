@@ -18,26 +18,37 @@ const (
 	sessionsFilename     = "sessions.json"
 	controlStateFilename = "control_state.json"
 	maxStoredSessions    = 500
+	maxSamplesPerSession = 240
+	sampleMinInterval    = 20 * time.Second
 )
 
+// SessionSample stores a single time-series point for graphing power and SoC
+// over the lifetime of a charging session (both home and away).
+type SessionSample struct {
+	Timestamp  time.Time `json:"ts"`
+	PowerW     float64   `json:"power_w"`
+	SocPercent *float64  `json:"soc_percent,omitempty"`
+}
+
 type ChargingSession struct {
-	ID              string     `json:"id"`
-	StartedAt       time.Time  `json:"started_at"`
-	EndedAt         *time.Time `json:"ended_at,omitempty"`
-	DurationSeconds int64      `json:"duration_seconds"`
-	AtHome          bool       `json:"at_home"`
-	Location        string     `json:"location"`
-	Vehicle         string     `json:"vehicle,omitempty"`
-	ChargingType    string     `json:"charging_type,omitempty"`
-	Source          string     `json:"source"`
-	StartSocPercent *float64   `json:"start_soc_percent,omitempty"`
-	EndSocPercent   *float64   `json:"end_soc_percent,omitempty"`
-	StartRangeKm    *int       `json:"start_range_km,omitempty"`
-	EndRangeKm      *int       `json:"end_range_km,omitempty"`
-	PeakPowerW      float64    `json:"peak_power_w"`
-	AvgPowerW       float64    `json:"avg_power_w"`
-	EnergyWh        float64    `json:"energy_wh"`
-	Active          bool       `json:"active"`
+	ID              string          `json:"id"`
+	StartedAt       time.Time       `json:"started_at"`
+	EndedAt         *time.Time      `json:"ended_at,omitempty"`
+	DurationSeconds int64           `json:"duration_seconds"`
+	AtHome          bool            `json:"at_home"`
+	Location        string          `json:"location"`
+	Vehicle         string          `json:"vehicle,omitempty"`
+	ChargingType    string          `json:"charging_type,omitempty"`
+	Source          string          `json:"source"`
+	StartSocPercent *float64        `json:"start_soc_percent,omitempty"`
+	EndSocPercent   *float64        `json:"end_soc_percent,omitempty"`
+	StartRangeKm    *int            `json:"start_range_km,omitempty"`
+	EndRangeKm      *int            `json:"end_range_km,omitempty"`
+	PeakPowerW      float64         `json:"peak_power_w"`
+	AvgPowerW       float64         `json:"avg_power_w"`
+	EnergyWh        float64         `json:"energy_wh"`
+	Samples         []SessionSample `json:"samples,omitempty"`
+	Active          bool            `json:"active"`
 }
 
 type SessionStore struct {
@@ -179,6 +190,48 @@ func updateAvgPower(sess *ChargingSession) {
 	}
 }
 
+func appendSessionSample(sess *ChargingSession, now time.Time, powerW float64, soc *float64, force bool) bool {
+	n := len(sess.Samples)
+	if n > 0 && !force {
+		last := sess.Samples[n-1]
+		elapsed := now.Sub(last.Timestamp)
+		powerDelta := powerW - last.PowerW
+		if powerDelta < 0 {
+			powerDelta = -powerDelta
+		}
+		socChanged := false
+		if soc != nil {
+			if last.SocPercent == nil || *soc != *last.SocPercent {
+				socChanged = true
+			}
+		}
+		if elapsed < sampleMinInterval && powerDelta < 100 && !socChanged {
+			return false
+		}
+	}
+	var socCopy *float64
+	if soc != nil {
+		v := *soc
+		socCopy = &v
+	}
+	sess.Samples = append(sess.Samples, SessionSample{
+		Timestamp:  now,
+		PowerW:     powerW,
+		SocPercent: socCopy,
+	})
+	if len(sess.Samples) > maxSamplesPerSession {
+		// Downsample by keeping first, every second point, and the latest point.
+		decimated := make([]SessionSample, 0, maxSamplesPerSession/2+2)
+		decimated = append(decimated, sess.Samples[0])
+		for i := 1; i < len(sess.Samples)-1; i += 2 {
+			decimated = append(decimated, sess.Samples[i])
+		}
+		decimated = append(decimated, sess.Samples[len(sess.Samples)-1])
+		sess.Samples = decimated
+	}
+	return true
+}
+
 func (s *SessionStore) closeSessionLocked(idx int, t BridgeTelemetry, now time.Time) {
 	sess := &s.sessions[idx]
 	ended := now
@@ -195,6 +248,7 @@ func (s *SessionStore) closeSessionLocked(idx int, t BridgeTelemetry, now time.T
 		v := *t.ElectricRangeKm
 		sess.EndRangeKm = &v
 	}
+	appendSessionSample(sess, now, sessionPowerW(t, sess.AtHome), t.SocPercent, true)
 	updateAvgPower(sess)
 	s.lastSampleAt = time.Time{}
 	s.saveLocked(now)
@@ -267,6 +321,7 @@ func (s *SessionStore) Update(t BridgeTelemetry, now time.Time) (string, int64, 
 				EnergyWh:        energyWh,
 				Active:          true,
 			}
+			appendSessionSample(&sess, now, powerW, t.SocPercent, true)
 			s.sessions = append(s.sessions, sess)
 			idx = len(s.sessions) - 1
 			s.lastSampleAt = now
@@ -315,6 +370,9 @@ func (s *SessionStore) Update(t BridgeTelemetry, now time.Time) (string, int64, 
 				if dtHours > 0 && dtHours < 1 {
 					sess.EnergyWh += powerW * dtHours
 				}
+			}
+			if appendSessionSample(sess, now, powerW, t.SocPercent, false) {
+				dirty = true
 			}
 			updateAvgPower(sess)
 			s.lastSampleAt = now
@@ -380,6 +438,18 @@ func (s *SessionStore) List() []ChargingSession {
 		if sess.EndRangeKm != nil {
 			v := *sess.EndRangeKm
 			c.EndRangeKm = &v
+		}
+		if len(sess.Samples) > 0 {
+			samples := make([]SessionSample, len(sess.Samples))
+			for j, smp := range sess.Samples {
+				sc := smp
+				if smp.SocPercent != nil {
+					v := *smp.SocPercent
+					sc.SocPercent = &v
+				}
+				samples[j] = sc
+			}
+			c.Samples = samples
 		}
 		if c.Active && now.After(c.StartedAt) {
 			c.DurationSeconds = int64(now.Sub(c.StartedAt).Seconds())

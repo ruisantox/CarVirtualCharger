@@ -1,4 +1,5 @@
 import React from 'react';
+import SessionChart from './SessionChart.jsx';
 import {
   MONTH_NAMES,
   formatDuration,
@@ -393,6 +394,8 @@ export function SessionDetailModal({
             <span>{sessionActionError}</span>
           </div>
         )}
+
+        <SessionChart session={selectedSession} />
 
         <div className="modal-detail-grid">
           <div className="identity-tile">
