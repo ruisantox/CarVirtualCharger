@@ -26,6 +26,7 @@ options:
   eebus_model: "DataEVChargerV1"
   eebus_serial: "PFC-000001"
   eebus_auto_accept: true
+  eebus_min_power_w: 3000
   enable_volvo: false
   volvo_vin: ""
   volvo_api_key: ""
@@ -56,6 +57,7 @@ schema:
   eebus_model: "str"
   eebus_serial: "str"
   eebus_auto_accept: "bool"
+  eebus_min_power_w: "float(0,50000)"
   enable_volvo: "bool"
   volvo_vin: "str?"
   volvo_api_key: "password?"

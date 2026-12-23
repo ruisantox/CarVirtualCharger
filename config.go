@@ -30,7 +30,7 @@ const (
 	defaultShellyThresholdW  = 50.0
 	defaultSinglePhaseMinW   = 1380.0
 	defaultSinglePhaseMaxW   = 3680.0
-	defaultThreePhaseMinW    = 4140.0
+	defaultThreePhaseMinW    = 3000.0
 	defaultThreePhaseMaxW    = 11000.0
 )
 

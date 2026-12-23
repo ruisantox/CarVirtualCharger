@@ -119,6 +119,79 @@ func TestHomeSessionEnergyNotDoubleCounted(t *testing.T) {
 	}
 }
 
+func TestHomeSessionStaysOpenWhilePausedWaiting(t *testing.T) {
+	store := NewSessionStore(t.TempDir(), NewRingLogger(LevelInfo))
+	t0 := time.Date(2026, 12, 23, 19, 0, 0, 0, time.UTC)
+
+	// Start active home charging at 3000 W.
+	id1, _, wh1 := store.Update(BridgeTelemetry{
+		HomeChargingActive: true,
+		ManualHomeCharge:   true,
+		CarConnected:       true,
+		CarCharging:        true,
+		ChargingStatus:     "CHARGING",
+		PowerW:             3000,
+	}, t0)
+	if id1 == "" || wh1 != 0 {
+		t.Fatalf("expected active session with 0 Wh at start, got id=%q wh=%.1f", id1, wh1)
+	}
+
+	// Accumulate 30 min = 1500 Wh.
+	id2, sec2, wh2 := store.Update(BridgeTelemetry{
+		HomeChargingActive: true,
+		ManualHomeCharge:   true,
+		CarConnected:       true,
+		CarCharging:        true,
+		ChargingStatus:     "CHARGING",
+		PowerW:             3000,
+	}, t0.Add(30*time.Minute))
+	if id2 != id1 || sec2 != 1800 || math.Abs(wh2-1500) > 0.1 {
+		t.Fatalf("unexpected active update: id=%q sec=%d wh=%.1f", id2, sec2, wh2)
+	}
+
+	// Car enters PAUSED/SCHEDULED waiting at home (0 W sent to EEBUS).
+	id3, sec3, wh3 := store.Update(BridgeTelemetry{
+		HomeChargingActive: false,
+		ManualHomeCharge:   true,
+		CarConnected:       true,
+		CarCharging:        false,
+		ChargingStatus:     "PAUSED",
+		PowerW:             0,
+	}, t0.Add(45*time.Minute))
+	if id3 != id1 || sec3 != 2700 || math.Abs(wh3-1500) > 0.1 {
+		t.Fatalf("paused waiting should keep same session open with unchanged Wh: id=%q (want %q) sec=%d wh=%.1f", id3, id1, sec3, wh3)
+	}
+
+	// Resuming keeps same session and adds new energy only after resume.
+	id4, sec4, wh4 := store.Update(BridgeTelemetry{
+		HomeChargingActive: true,
+		ManualHomeCharge:   true,
+		CarConnected:       true,
+		CarCharging:        true,
+		ChargingStatus:     "CHARGING",
+		PowerW:             3000,
+	}, t0.Add(60*time.Minute))
+	if id4 != id1 || sec4 != 3600 || math.Abs(wh4-2250) > 0.1 {
+		t.Fatalf("expected resumed update on same session: id=%q sec=%d wh=%.1f", id4, sec4, wh4)
+	}
+
+	// Pressing Off closes the session.
+	idOff, _, _ := store.Update(BridgeTelemetry{
+		HomeChargingActive: false,
+		ManualHomeCharge:   false,
+		CarConnected:       true,
+		ChargingStatus:     "PAUSED",
+		PowerW:             0,
+	}, t0.Add(65*time.Minute))
+	if idOff != "" {
+		t.Fatalf("expected session to close when manual home charge is turned off, got %q", idOff)
+	}
+	list := store.List()
+	if len(list) != 1 || list[0].Active || list[0].ID != id1 {
+		t.Fatalf("expected 1 closed session %q, got %+v", id1, list)
+	}
+}
+
 func TestStaleCarDataIsNotTrusted(t *testing.T) {
 	cfg := testBaseConfig(t)
 	cfg.EnableVolvo = true

@@ -147,7 +147,7 @@ Note: `DATA_DIR` is read from the environment only (defaults to `/data`).
 | `EEBUS_INTERFACES` | *(empty — all)* | Optional comma-separated interface list, e.g. `eth0,enp3s0`. |
 | `EEBUS_AUTO_ACCEPT` | `true` | Auto-trust incoming SHIP pairing requests (`AllowWaitingForTrust` returns `true`). |
 | `EEBUS_MDNS_PROVIDER` | `zeroconf` | `zeroconf` (recommended in Docker), `avahi`, or `all`. |
-| `EEBUS_MIN_POWER_W` | `4140` (3-phase) / `1380` (1-phase) | Advertised EV minimum AC charging power in Watts. |
+| `EEBUS_MIN_POWER_W` | `3000` (3-phase) / `1380` (1-phase) | Advertised EV minimum AC charging power in Watts. |
 | `EEBUS_MAX_POWER_W` | `11000` (3-phase) / `3680` (1-phase) | Advertised EV maximum AC charging power in Watts. |
 
 ### Phase 2 (Optional Car API — Volvo Energy API v2)

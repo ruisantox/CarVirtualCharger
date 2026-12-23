@@ -276,8 +276,17 @@ func (s *SessionStore) Update(t BridgeTelemetry, now time.Time) (string, int64, 
 	now = now.UTC()
 	idx := s.activeIndexLocked()
 
-	isHome := t.HomeChargingActive
 	isAway := !t.HomeChargingActive && (t.PublicChargerIgnored || t.CarCharging)
+	homeWaiting := !t.HomeChargingActive &&
+		!isAway &&
+		idx != -1 &&
+		s.sessions[idx].AtHome &&
+		t.ManualHomeCharge &&
+		t.CarConnected &&
+		t.ChargingStatus != "DONE" &&
+		t.ChargingStatus != "ERROR" &&
+		t.ChargerConnectionStatus != "FAULT"
+	isHome := t.HomeChargingActive || homeWaiting
 	isCharging := isHome || isAway
 
 	if isCharging {
