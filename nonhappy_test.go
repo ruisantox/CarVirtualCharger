@@ -806,3 +806,87 @@ func TestVolvoChargingAlwaysPolls20sAndNormalizesStatus(t *testing.T) {
 		}
 	}
 }
+
+func TestActivePhaseSelectionAndPersistence(t *testing.T) {
+	est := DefaultPowerEstimator{}
+	powerW := 3680.0
+	limitA := 16
+
+	// L2 only: all car power, current, and voltage routed to phase b.
+	l2 := est.EstimateHomePower(PowerEstimateInput{
+		ActivePhases:       []string{"b"},
+		MaxPowerW:          11000,
+		HomeChargingActive: true,
+		CarEnabled:         true,
+		CarUsable:          true,
+		CarCharging:        true,
+		CarState:           CarState{ChargingPowerW: &powerW},
+	})
+	if l2.PhasePowersW["a"] != 0 || l2.PhasePowersW["b"] != 3680 || l2.PhasePowersW["c"] != 0 {
+		t.Fatalf("L2 power split mismatch: %+v", l2.PhasePowersW)
+	}
+	if l2.PhaseCurrentsA["a"] != 0 || math.Abs(l2.PhaseCurrentsA["b"]-16.0) > 0.01 || l2.PhaseCurrentsA["c"] != 0 {
+		t.Fatalf("L2 current split mismatch: %+v", l2.PhaseCurrentsA)
+	}
+	if l2.PhaseVoltagesV["a"] != 0 || l2.PhaseVoltagesV["b"] != 230 || l2.PhaseVoltagesV["c"] != 0 {
+		t.Fatalf("L2 voltage split mismatch: %+v", l2.PhaseVoltagesV)
+	}
+
+	// L1 + L2 using current-limit fallback: 2 * 230 * 16 = 7360 W split evenly.
+	l12 := est.EstimateHomePower(PowerEstimateInput{
+		ActivePhases:       []string{"a", "b"},
+		MaxPowerW:          11000,
+		HomeChargingActive: true,
+		CarEnabled:         true,
+		CarUsable:          true,
+		CarCharging:        true,
+		CarState:           CarState{ChargingCurrentLimitA: &limitA},
+	})
+	if math.Abs(l12.PowerW-7360) > 0.01 || l12.Source != "car_current_limit" {
+		t.Fatalf("L1+L2 current-limit estimate mismatch: %+v", l12)
+	}
+	if math.Abs(l12.PhasePowersW["a"]-3680) > 0.01 || math.Abs(l12.PhasePowersW["b"]-3680) > 0.01 || l12.PhasePowersW["c"] != 0 {
+		t.Fatalf("L1+L2 power split mismatch: %+v", l12.PhasePowersW)
+	}
+
+	// Persistence round-trip in control_state.json.
+	dataDir := t.TempDir()
+	saved := ControlState{VictronControlEnabled: false, ManualHomeCharge: true, ActivePhases: []string{"L2", "l1", "L2"}}
+	if err := saveControlState(dataDir, saved); err != nil {
+		t.Fatalf("saveControlState: %v", err)
+	}
+	loaded := loadControlState(dataDir)
+	if len(loaded.ActivePhases) != 2 || loaded.ActivePhases[0] != "a" || loaded.ActivePhases[1] != "b" {
+		t.Fatalf("expected persisted active phases [a b], got %v", loaded.ActivePhases)
+	}
+
+	// HTTP endpoint validation + normalization.
+	ws, h := newTestHandler(t)
+	ws.SetEEBUSPhasesHandler(func(phases []string) (BridgeTelemetry, []string, error) {
+		return ws.state.SetActivePhases(phases)
+	})
+
+	for _, body := range []string{`{}`, `{"phases":[]}`, `{"phases":["L4"]}`, `invalid-json`} {
+		if w := doReq(h, http.MethodPost, "/api/eebus/phases", "application/json", body); w.Code != http.StatusBadRequest {
+			t.Errorf("POST /api/eebus/phases %s: want 400 got %d (%s)", body, w.Code, w.Body.String())
+		}
+	}
+
+	w := doReq(h, http.MethodPost, "/api/eebus/phases", "application/json", `{"phases":["L2"]}`)
+	if w.Code != http.StatusOK {
+		t.Fatalf("POST /api/eebus/phases L2 failed: %d %s", w.Code, w.Body.String())
+	}
+	var resp struct {
+		ActivePhases []string `json:"active_phases"`
+	}
+	if err := json.Unmarshal(w.Body.Bytes(), &resp); err != nil {
+		t.Fatalf("decode phases resp: %v", err)
+	}
+	if len(resp.ActivePhases) != 1 || resp.ActivePhases[0] != "b" {
+		t.Fatalf("expected active_phases [b], got %v", resp.ActivePhases)
+	}
+	snap := ws.state.Snapshot()
+	if len(snap.EEBUS.ActivePhases) != 1 || snap.EEBUS.ActivePhases[0] != "b" {
+		t.Fatalf("expected status snapshot active_phases [b], got %v", snap.EEBUS.ActivePhases)
+	}
+}

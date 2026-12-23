@@ -592,8 +592,37 @@ func SessionsToCSV(list []ChargingSession) []byte {
 }
 
 type ControlState struct {
-	VictronControlEnabled bool `json:"victron_control_enabled"`
-	ManualHomeCharge      bool `json:"manual_home_charge"`
+	VictronControlEnabled bool     `json:"victron_control_enabled"`
+	ManualHomeCharge      bool     `json:"manual_home_charge"`
+	ActivePhases          []string `json:"active_phases,omitempty"`
+}
+
+// normalizeActivePhases canonicalizes phase identifiers ("a"/"l1", "b"/"l2",
+// "c"/"l3") into deduplicated, sorted keys ("a", "b", "c").
+func normalizeActivePhases(raw []string) ([]string, error) {
+	if len(raw) == 0 {
+		return nil, nil
+	}
+	seen := make(map[string]bool, 3)
+	for _, item := range raw {
+		switch strings.ToLower(strings.TrimSpace(item)) {
+		case "a", "l1", "1":
+			seen["a"] = true
+		case "b", "l2", "2":
+			seen["b"] = true
+		case "c", "l3", "3":
+			seen["c"] = true
+		default:
+			return nil, fmt.Errorf("invalid phase %q (expected L1, L2, or L3)", item)
+		}
+	}
+	out := make([]string, 0, len(seen))
+	for _, key := range []string{"a", "b", "c"} {
+		if seen[key] {
+			out = append(out, key)
+		}
+	}
+	return out, nil
 }
 
 func defaultControlState() ControlState {
@@ -613,11 +642,19 @@ func loadControlState(dataDir string) ControlState {
 	if err := json.Unmarshal(raw, &st); err != nil {
 		return defaultControlState()
 	}
+	if normalized, err := normalizeActivePhases(st.ActivePhases); err == nil {
+		st.ActivePhases = normalized
+	} else {
+		st.ActivePhases = nil
+	}
 	return st
 }
 
 func saveControlState(dataDir string, st ControlState) error {
 	path := filepath.Join(dataDir, controlStateFilename)
+	if normalized, err := normalizeActivePhases(st.ActivePhases); err == nil {
+		st.ActivePhases = normalized
+	}
 	encoded, err := json.MarshalIndent(st, "", "  ")
 	if err != nil {
 		return err

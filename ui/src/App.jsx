@@ -29,6 +29,8 @@ export default function App() {
   const [chargeError, setChargeError] = useState('');
   const [victronCtrlBusy, setVictronCtrlBusy] = useState(false);
   const [victronCtrlError, setVictronCtrlError] = useState('');
+  const [phasesBusy, setPhasesBusy] = useState(false);
+  const [phasesFeedback, setPhasesFeedback] = useState(null);
   const [sessions, setSessions] = useState([]);
   const [sessionLocFilter, setSessionLocFilter] = useState('all');
   const [sessionYearFilter, setSessionYearFilter] = useState('ALL');
@@ -603,6 +605,57 @@ export default function App() {
   const phase2 = modules.phase2_volvo;
 
   const victronControlEnabled = telemetry.victron_control_enabled === true;
+  const activePhases = Array.isArray(eebus.active_phases) && eebus.active_phases.length > 0
+    ? eebus.active_phases
+    : ['a', 'b', 'c'];
+
+  const handleTogglePhase = async (phaseKey) => {
+    const exists = activePhases.includes(phaseKey);
+    const next = exists
+      ? activePhases.filter((p) => p !== phaseKey)
+      : [...activePhases, phaseKey].sort();
+    if (next.length === 0) {
+      setPhasesFeedback({ ok: false, text: 'Keep at least one phase (L1, L2, or L3) selected.' });
+      return;
+    }
+    setPhasesBusy(true);
+    setPhasesFeedback(null);
+    try {
+      const res = await fetch('./api/eebus/phases', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ phases: next }),
+      });
+      const payload = await res.json().catch(() => ({}));
+      if (!res.ok) {
+        throw new Error(payload.error || `HTTP ${res.status}`);
+      }
+      setStatus((prev) =>
+        prev
+          ? {
+              ...prev,
+              eebus: {
+                ...(prev.eebus || {}),
+                active_phases: payload.active_phases || next,
+              },
+              telemetry: payload.telemetry || prev.telemetry,
+            }
+          : prev
+      );
+      const labels = (payload.active_phases || next)
+        .map((p) => (p === 'a' ? 'L1' : p === 'b' ? 'L2' : p === 'c' ? 'L3' : p))
+        .join(', ');
+      setPhasesFeedback({ ok: true, text: `Updated active phases: ${labels}` });
+    } catch (err) {
+      setPhasesFeedback({
+        ok: false,
+        text: err instanceof Error ? err.message : 'Failed to update phases',
+      });
+    } finally {
+      setPhasesBusy(false);
+    }
+  };
+
   const pendingPeerCount = Array.isArray(eebus.pending_peers) ? eebus.pending_peers.length : 0;
   const isEebusExpanded = eebusOpen !== null ? eebusOpen : eebus.pairing_state !== 'connected' || pendingPeerCount > 0;
   const isCarSetupExpanded = carSetupOpen !== null ? carSetupOpen : !oauthStatus?.configured;
@@ -684,11 +737,15 @@ export default function App() {
             copied={copied}
             pairingBusySki={pairingBusySki}
             pairFeedback={pairFeedback}
+            activePhases={activePhases}
+            phasesBusy={phasesBusy}
+            phasesFeedback={phasesFeedback}
             onToggleExpanded={() => setEebusOpen(!isEebusExpanded)}
             onCopyDeviceName={handleCopyDeviceName}
             onCopySKI={handleCopySKI}
             onOpenGuide={() => switchTab('guide')}
             onPairService={handlePairService}
+            onTogglePhase={handleTogglePhase}
           />
 
           <RecentSessionsPanel

@@ -28,6 +28,7 @@ type WebServer struct {
 	pairFunc           func(ski, name string) error
 	chargeFunc         func(active bool) BridgeTelemetry
 	victronControlFunc func(enabled bool) BridgeTelemetry
+	eebusPhasesFunc    func(phases []string) (BridgeTelemetry, []string, error)
 	sessionsFunc       func() []ChargingSession
 	sessionDeleteFunc  func(id string) bool
 	volvoOAuthStatusFn func() VolvoOAuthStatus
@@ -100,6 +101,10 @@ func (ws *WebServer) SetVictronControlHandler(fn func(enabled bool) BridgeTeleme
 	ws.victronControlFunc = fn
 }
 
+func (ws *WebServer) SetEEBUSPhasesHandler(fn func(phases []string) (BridgeTelemetry, []string, error)) {
+	ws.eebusPhasesFunc = fn
+}
+
 func (ws *WebServer) SetSessionsHandler(fn func() []ChargingSession) {
 	ws.sessionsFunc = fn
 }
@@ -127,6 +132,7 @@ func NewWebServer(cfg Config, logger *RingLogger, state *AppState) (*WebServer, 
 	mux.HandleFunc("GET /api/logs", ws.handleLogs)
 	mux.HandleFunc("GET /api/logs/stream", ws.handleLogsStream)
 	mux.HandleFunc("POST /api/eebus/pair", ws.handlePair)
+	mux.HandleFunc("POST /api/eebus/phases", ws.handleEEBUSPhases)
 	mux.HandleFunc("POST /api/charge", ws.handleCharge)
 	mux.HandleFunc("POST /api/control/victron", ws.handleVictronControl)
 	mux.HandleFunc("GET /api/sessions", ws.handleSessions)
@@ -314,6 +320,36 @@ func (ws *WebServer) handleVictronControl(w http.ResponseWriter, r *http.Request
 	writeJSON(w, http.StatusOK, map[string]any{
 		"victron_control_enabled": t.VictronControlEnabled,
 		"telemetry":               t,
+	})
+}
+
+func (ws *WebServer) handleEEBUSPhases(w http.ResponseWriter, r *http.Request) {
+	if ws.eebusPhasesFunc == nil {
+		writeJSON(w, http.StatusServiceUnavailable, map[string]string{"error": "phases handler unavailable"})
+		return
+	}
+
+	var req struct {
+		Phases []string `json:"phases"`
+	}
+	if err := json.NewDecoder(http.MaxBytesReader(w, r.Body, 1024)).Decode(&req); err != nil {
+		writeJSON(w, http.StatusBadRequest, map[string]string{"error": "invalid JSON body"})
+		return
+	}
+	if len(req.Phases) == 0 {
+		writeJSON(w, http.StatusBadRequest, map[string]string{"error": "phases must include at least one of L1, L2, or L3"})
+		return
+	}
+
+	t, normalized, err := ws.eebusPhasesFunc(req.Phases)
+	if err != nil {
+		writeJSON(w, http.StatusBadRequest, map[string]string{"error": err.Error()})
+		return
+	}
+
+	writeJSON(w, http.StatusOK, map[string]any{
+		"active_phases": normalized,
+		"telemetry":     t,
 	})
 }
 

@@ -14,11 +14,15 @@ export default function EebusPairingPanel({
   copied,
   pairingBusySki,
   pairFeedback,
+  activePhases,
+  phasesBusy,
+  phasesFeedback,
   onToggleExpanded,
   onCopyDeviceName,
   onCopySKI,
   onOpenGuide,
   onPairService,
+  onTogglePhase,
 }) {
   return (
     <section className="panel pairing-card" aria-label="EEBUS Pairing">
@@ -129,6 +133,58 @@ export default function EebusPairingPanel({
               <span>Operating Mode:</span>
               <strong>{telemetry.operating_label || 'Standby'}</strong>
             </div>
+          </div>
+
+          <div className="phase-selector-box" aria-label="Active EEBUS Phases">
+            <div className="phase-selector-header">
+              <span className="section-label">Active Phases (Car → EEBUS)</span>
+              <span className="phase-selector-hint">
+                {(() => {
+                  const selected = Array.isArray(activePhases) && activePhases.length > 0
+                    ? activePhases
+                    : ['a', 'b', 'c'];
+                  const labels = selected
+                    .map((p) => (p === 'a' ? 'L1' : p === 'b' ? 'L2' : p === 'c' ? 'L3' : p))
+                    .join(', ');
+                  return selected.length === 1
+                    ? `All car power on ${labels}`
+                    : `Split evenly across ${labels}`;
+                })()}
+              </span>
+            </div>
+            <div className="phase-checkbox-row">
+              {[
+                { key: 'a', label: 'L1' },
+                { key: 'b', label: 'L2' },
+                { key: 'c', label: 'L3' },
+              ].map((phase) => {
+                const selected = Array.isArray(activePhases) && activePhases.length > 0
+                  ? activePhases
+                  : ['a', 'b', 'c'];
+                const checked = selected.includes(phase.key);
+                return (
+                  <label
+                    key={phase.key}
+                    className={`phase-checkbox ${checked ? 'phase-checkbox-active' : ''}`}
+                    htmlFor={`eebus-phase-${phase.label.toLowerCase()}`}
+                  >
+                    <input
+                      id={`eebus-phase-${phase.label.toLowerCase()}`}
+                      type="checkbox"
+                      checked={checked}
+                      disabled={phasesBusy}
+                      onChange={() => onTogglePhase(phase.key)}
+                    />
+                    <span>{phase.label}</span>
+                  </label>
+                );
+              })}
+            </div>
+            {phasesFeedback && (
+              <div className={`pair-feedback ${phasesFeedback.ok ? 'pair-feedback-ok' : 'pair-feedback-err'}`}>
+                {phasesFeedback.text}
+              </div>
+            )}
           </div>
 
           {Array.isArray(eebus.connected_peers) && eebus.connected_peers.length > 0 && (

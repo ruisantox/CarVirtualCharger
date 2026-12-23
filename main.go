@@ -13,7 +13,7 @@ import (
 )
 
 const (
-	appVersion               = "2.1.2"
+	appVersion               = "2.2.0"
 	eebusActivePushInterval  = 10 * time.Second
 	eebusIdlePushInterval    = 60 * time.Second
 )
@@ -50,6 +50,7 @@ type EEBUSStatus struct {
 	ShipID             string              `json:"ship_id"`
 	Port               int                 `json:"port"`
 	AutoAccept         bool                `json:"auto_accept"`
+	ActivePhases       []string            `json:"active_phases"`
 	PairingState       string              `json:"pairing_state"`
 	PairingLabel       string              `json:"pairing_label"`
 	UseCases           []string            `json:"use_cases"`
@@ -124,6 +125,7 @@ type AppState struct {
 	wasHomeCharging       bool
 	manualHomeCharge      bool
 	victronControlEnabled bool
+	activePhases          []string
 
 	lastVictronLimitW      *float64
 	lastVictronLimitA      *float64
@@ -180,6 +182,7 @@ func NewAppState(cfg Config) *AppState {
 			DeviceType:      string(model.DeviceTypeTypeChargingStation),
 			Port:            cfg.EEBUSPort,
 			AutoAccept:      cfg.EEBUSAutoAccept,
+			ActivePhases:    resolveActivePhases(nil, cfg.ShellySinglePhase, cfg.EEBUSMaxPowerW),
 			PairingState:    "waiting",
 			PairingLabel:    "Waiting for Pairing",
 			UseCases:        []string{"EVSECC", "EVCC", "EVCEM", "EVSOC", "MPC"},
@@ -189,6 +192,7 @@ func NewAppState(cfg Config) *AppState {
 		carProviderID:         carProviderID,
 		nowFn:                 func() time.Time { return time.Now().UTC() },
 	}
+	st.activePhases = append([]string(nil), st.eebus.ActivePhases...)
 	st.recomputeLocked()
 	return st
 }
@@ -348,16 +352,40 @@ func (s *AppState) ApplyControlState(st ControlState) BridgeTelemetry {
 	defer s.mu.Unlock()
 	s.victronControlEnabled = st.VictronControlEnabled
 	s.manualHomeCharge = st.ManualHomeCharge
+	resolved := resolveActivePhases(st.ActivePhases, s.cfg.ShellySinglePhase, s.cfg.EEBUSMaxPowerW)
+	s.activePhases = append([]string(nil), resolved...)
+	s.eebus.ActivePhases = append([]string(nil), resolved...)
 	return s.recomputeLocked()
 }
 
 func (s *AppState) ControlState() ControlState {
 	s.mu.RLock()
 	defer s.mu.RUnlock()
+	var phases []string
+	if len(s.activePhases) > 0 {
+		phases = make([]string, len(s.activePhases))
+		copy(phases, s.activePhases)
+	}
 	return ControlState{
 		VictronControlEnabled: s.victronControlEnabled,
 		ManualHomeCharge:      s.manualHomeCharge,
+		ActivePhases:          phases,
 	}
+}
+
+func (s *AppState) SetActivePhases(raw []string) (BridgeTelemetry, []string, error) {
+	normalized, err := normalizeActivePhases(raw)
+	if err != nil {
+		return BridgeTelemetry{}, nil, err
+	}
+	if len(normalized) == 0 {
+		return BridgeTelemetry{}, nil, fmt.Errorf("at least one phase (L1, L2, or L3) must be selected")
+	}
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	s.activePhases = append([]string(nil), normalized...)
+	s.eebus.ActivePhases = append([]string(nil), normalized...)
+	return s.recomputeLocked(), append([]string(nil), normalized...), nil
 }
 
 func (s *AppState) IsVictronControlEnabled() bool {
@@ -432,11 +460,15 @@ func (s *AppState) Snapshot() StatusSnapshot {
 	useCases := make([]string, len(s.eebus.UseCases))
 	copy(useCases, s.eebus.UseCases)
 
+	activePhases := make([]string, len(s.eebus.ActivePhases))
+	copy(activePhases, s.eebus.ActivePhases)
+
 	eebusCopy := s.eebus
 	eebusCopy.ConnectedPeers = peers
 	eebusCopy.PendingPeers = pending
 	eebusCopy.DiscoveredServices = services
 	eebusCopy.UseCases = useCases
+	eebusCopy.ActivePhases = activePhases
 
 	return StatusSnapshot{
 		Service: ServiceMeta{
@@ -528,6 +560,7 @@ func (s *AppState) recomputeLocked() BridgeTelemetry {
 		CarState:               s.volvoState,
 		ShellyEnabled:          shellyEnabled,
 		ShellySinglePhase:      s.cfg.ShellySinglePhase,
+		ActivePhases:           s.activePhases,
 		ShellyActiveThreshold:  s.cfg.ShellyActiveThreshold,
 		ShellyState:            s.shellyState,
 		MinPowerW:              s.cfg.EEBUSMinPowerW,
@@ -595,8 +628,8 @@ func main() {
 	state.SetSessionStore(sessionStore)
 	savedControl := loadControlState(cfg.DataDir)
 	state.ApplyControlState(savedControl)
-	logger.Infof("core", "Loaded control state (victron_control=%v, manual_home_charge=%v)",
-		savedControl.VictronControlEnabled, savedControl.ManualHomeCharge)
+	logger.Infof("core", "Loaded control state (victron_control=%v, manual_home_charge=%v, active_phases=%v)",
+		savedControl.VictronControlEnabled, savedControl.ManualHomeCharge, savedControl.ActivePhases)
 
 	var carController CarController = VolvoReadOnlyController{}
 	if cfg.EnableTesla && !cfg.EnableVolvo {
@@ -754,6 +787,18 @@ func main() {
 		}
 		logger.Infof("core", "Victron ESS control set to %v", enabled)
 		return t
+	})
+	webServer.SetEEBUSPhasesHandler(func(phases []string) (BridgeTelemetry, []string, error) {
+		t, normalized, err := state.SetActivePhases(phases)
+		if err != nil {
+			return BridgeTelemetry{}, nil, err
+		}
+		if err := saveControlState(cfg.DataDir, state.ControlState()); err != nil {
+			logger.Warnf("core", "Failed to save control state: %v", err)
+		}
+		pushTelemetry(t)
+		logger.Infof("eebus", "Active Car → EEBUS phases set to %v", normalized)
+		return t, normalized, nil
 	})
 	bridge.SetLimitCommandHandler(func(limitW, limitA *float64, active bool) {
 		if !state.IsVictronControlEnabled() {

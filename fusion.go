@@ -16,6 +16,7 @@ const (
 // to a PowerEstimator implementation.
 type PowerEstimateInput struct {
 	SinglePhase        bool
+	ActivePhases       []string
 	MinPowerW          float64
 	MaxPowerW          float64
 	HomeChargingActive bool
@@ -52,6 +53,16 @@ type PowerEstimator interface {
 //  5. 0 W ("none")
 type DefaultPowerEstimator struct{}
 
+func resolveActivePhases(configured []string, singlePhase bool, maxPowerW float64) []string {
+	if normalized, err := normalizeActivePhases(configured); err == nil && len(normalized) > 0 {
+		return normalized
+	}
+	if singlePhase || (maxPowerW > 0 && maxPowerW <= 4600) {
+		return []string{"a"}
+	}
+	return []string{"a", "b", "c"}
+}
+
 func (DefaultPowerEstimator) EstimateHomePower(in PowerEstimateInput) DerivedPowerEstimate {
 	zero := DerivedPowerEstimate{
 		PowerW:         0,
@@ -75,11 +86,8 @@ func (DefaultPowerEstimator) EstimateHomePower(in PowerEstimateInput) DerivedPow
 		return zero
 	}
 
-	singlePhase := in.SinglePhase || (in.MaxPowerW > 0 && in.MaxPowerW <= 4600)
-	phases := 3.0
-	if singlePhase {
-		phases = 1.0
-	}
+	selectedPhases := resolveActivePhases(in.ActivePhases, in.SinglePhase, in.MaxPowerW)
+	phaseCount := float64(len(selectedPhases))
 
 	if in.CarEnabled && in.CarUsable && in.CarState.ChargingPowerW != nil {
 		powerW := *in.CarState.ChargingPowerW
@@ -88,42 +96,44 @@ func (DefaultPowerEstimator) EstimateHomePower(in PowerEstimateInput) DerivedPow
 			out.Source = "car_power"
 			return out
 		}
-		return splitACPower(powerW, singlePhase, "car_power")
+		return splitACPowerPhases(powerW, selectedPhases, "car_power")
 	}
 
 	if in.CarEnabled && in.CarUsable && in.CarCharging && in.CarState.ChargingCurrentLimitA != nil && *in.CarState.ChargingCurrentLimitA > 0 {
-		powerW := phases * nominalPhaseVoltageV * float64(*in.CarState.ChargingCurrentLimitA)
+		powerW := phaseCount * nominalPhaseVoltageV * float64(*in.CarState.ChargingCurrentLimitA)
 		if in.MaxPowerW > 0 && powerW > in.MaxPowerW {
 			powerW = in.MaxPowerW
 		}
-		return splitACPower(powerW, singlePhase, "car_current_limit")
+		return splitACPowerPhases(powerW, selectedPhases, "car_current_limit")
 	}
 
 	if in.CarEnabled && in.CarUsable && in.CarCharging && in.MinPowerW > 0 {
-		return splitACPower(in.MinPowerW, singlePhase, "configured_min")
+		return splitACPowerPhases(in.MinPowerW, selectedPhases, "configured_min")
 	}
 
 	return zero
 }
 
-func splitACPower(powerW float64, singlePhase bool, source string) DerivedPowerEstimate {
-	if singlePhase {
-		return DerivedPowerEstimate{
-			PowerW:         powerW,
-			Source:         source,
-			PhasePowersW:   map[string]float64{"a": powerW, "b": 0, "c": 0},
-			PhaseCurrentsA: map[string]float64{"a": powerW / nominalPhaseVoltageV, "b": 0, "c": 0},
-			PhaseVoltagesV: map[string]float64{"a": nominalPhaseVoltageV, "b": 0, "c": 0},
-		}
+func splitACPowerPhases(powerW float64, phases []string, source string) DerivedPowerEstimate {
+	if len(phases) == 0 {
+		phases = []string{"a", "b", "c"}
 	}
-	perPhaseW := powerW / 3.0
+	perPhaseW := powerW / float64(len(phases))
 	perPhaseA := perPhaseW / nominalPhaseVoltageV
+	powers := map[string]float64{"a": 0, "b": 0, "c": 0}
+	currents := map[string]float64{"a": 0, "b": 0, "c": 0}
+	voltages := map[string]float64{"a": 0, "b": 0, "c": 0}
+	for _, p := range phases {
+		powers[p] = perPhaseW
+		currents[p] = perPhaseA
+		voltages[p] = nominalPhaseVoltageV
+	}
 	return DerivedPowerEstimate{
 		PowerW:         powerW,
 		Source:         source,
-		PhasePowersW:   map[string]float64{"a": perPhaseW, "b": perPhaseW, "c": perPhaseW},
-		PhaseCurrentsA: map[string]float64{"a": perPhaseA, "b": perPhaseA, "c": perPhaseA},
-		PhaseVoltagesV: map[string]float64{"a": nominalPhaseVoltageV, "b": nominalPhaseVoltageV, "c": nominalPhaseVoltageV},
+		PhasePowersW:   powers,
+		PhaseCurrentsA: currents,
+		PhaseVoltagesV: voltages,
 	}
 }
 
@@ -157,6 +167,7 @@ type FusionInput struct {
 
 	ShellyEnabled         bool
 	ShellySinglePhase     bool
+	ActivePhases          []string
 	ShellyActiveThreshold float64
 	ShellyState           ShellyState
 
@@ -346,6 +357,7 @@ func FuseTelemetry(in FusionInput, estimator PowerEstimator) FusionOutput {
 
 	est := estimator.EstimateHomePower(PowerEstimateInput{
 		SinglePhase:        in.ShellySinglePhase,
+		ActivePhases:       in.ActivePhases,
 		MinPowerW:          in.MinPowerW,
 		MaxPowerW:          in.MaxPowerW,
 		HomeChargingActive: t.HomeChargingActive,
