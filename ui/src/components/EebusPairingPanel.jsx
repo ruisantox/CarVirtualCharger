@@ -48,7 +48,7 @@ export default function EebusPairingPanel({
           className="btn btn-sm"
           onClick={onToggleExpanded}
         >
-          {isEebusExpanded ? 'Hide' : 'Details'}
+          Close
         </button>
       </div>
 

@@ -13,7 +13,7 @@ import (
 )
 
 const (
-	appVersion               = "2.2.1"
+	appVersion               = "2.3.0"
 	eebusActivePushInterval  = 10 * time.Second
 	eebusIdlePushInterval    = 60 * time.Second
 )

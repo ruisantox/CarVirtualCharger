@@ -1,5 +1,6 @@
 import React from 'react';
 import SessionChart from './SessionChart.jsx';
+import { HomeAwayDonut, MonthlyEnergyChart } from './EnergyCharts.jsx';
 import {
   MONTH_NAMES,
   formatDuration,
@@ -258,6 +259,14 @@ export function SessionsPage({
             </div>
           </div>
         </article>
+      </section>
+
+      <section className="sessions-analytics-grid" aria-label="Charging Analytics">
+        <MonthlyEnergyChart
+          groupedSessions={groupedSessions}
+          sessionLocFilter={sessionLocFilter}
+        />
+        <HomeAwayDonut sessionSummary={sessionSummary} />
       </section>
 
       {groupedSessions.length === 0 ? (

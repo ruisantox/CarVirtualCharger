@@ -1,15 +1,49 @@
 import React from 'react';
-import { formatUptime, phaseChipClass } from '../utils/formatters.js';
+import { formatUptime } from '../utils/formatters.js';
+
+const PHASE_LABELS = { a: 'L1', b: 'L2', c: 'L3' };
 
 export default function Header({
   service,
+  eebus,
+  oauthStatus,
   phase1,
-  phase2,
   providerDisplayName,
+  activePhases,
+  pendingPeerCount,
+  isEebusExpanded,
+  isCarSetupExpanded,
   activeTab,
   sessionsCount,
+  logsCount,
+  sseConnected,
+  onToggleEebus,
+  onToggleCarSetup,
   onSwitchTab,
 }) {
+  const phaseStr = (
+    Array.isArray(activePhases) && activePhases.length > 0 ? activePhases : ['a', 'b', 'c']
+  )
+    .map((p) => PHASE_LABELS[p] || p)
+    .join('+');
+
+  const eebusConnected = eebus?.pairing_state === 'connected';
+  const eebusDotClass = eebusConnected
+    ? 'dot-ok'
+    : pendingPeerCount > 0 || phase1?.status === 'degraded'
+      ? 'dot-warn'
+      : 'dot-accent2';
+
+  const eebusLabel = eebusConnected
+    ? `Victron GX · ${phaseStr}`
+    : pendingPeerCount > 0
+      ? `EEBUS · ${pendingPeerCount} pending`
+      : `EEBUS · ${phaseStr}`;
+
+  const carConfigured = Boolean(oauthStatus?.configured);
+  const carDotClass = carConfigured ? 'dot-ok' : 'dot-accent2';
+  const carLabel = `${providerDisplayName} · ${carConfigured ? 'Connected' : 'Setup'}`;
+
   return (
     <>
       <header className="top-header">
@@ -22,23 +56,37 @@ export default function Header({
           <div>
             <h1>PowerFlowCharger</h1>
             <p className="brand-subtitle">
-              EEBUS Virtual EVSE Bridge for EEBUS EMS
+              EEBUS Virtual EVSE Bridge · Nordic Daylight
             </p>
           </div>
         </div>
 
         <div className="header-meta">
-          <div className="uptime-readout" id="service-uptime">
+          <span className="uptime-readout" id="service-uptime">
             Uptime {formatUptime(service.uptime_seconds)}
-          </div>
-          <div className={`phase-chip ${phaseChipClass(phase1)}`} title={phase1?.detail || ''}>
-            <span className="dot" />
-            <span>EEBUS: {phase1?.status || 'starting'}</span>
-          </div>
-          <div className={`phase-chip ${phaseChipClass(phase2)}`} title={phase2?.detail || ''}>
-            <span className="dot" />
-            <span>Car {providerDisplayName}: {phase2?.status || 'disabled'}</span>
-          </div>
+          </span>
+          <button
+            type="button"
+            id="header-eebus-pill"
+            className={`conn-pill ${isEebusExpanded ? 'open' : ''}`}
+            aria-expanded={isEebusExpanded}
+            onClick={onToggleEebus}
+            title={phase1?.detail || 'EEBUS connection & pairing settings'}
+          >
+            <span className={`pill-dot ${eebusDotClass}`} />
+            <span>{eebusLabel}</span>
+          </button>
+          <button
+            type="button"
+            id="header-car-pill"
+            className={`conn-pill ${isCarSetupExpanded ? 'open' : ''}`}
+            aria-expanded={isCarSetupExpanded}
+            onClick={onToggleCarSetup}
+            title={`${providerDisplayName} account setup`}
+          >
+            <span className={`pill-dot ${carDotClass}`} />
+            <span>{carLabel}</span>
+          </button>
         </div>
       </header>
 
@@ -50,7 +98,7 @@ export default function Header({
           aria-current={activeTab === 'dashboard' ? 'page' : undefined}
           onClick={() => onSwitchTab('dashboard')}
         >
-          Dashboard
+          Overview
         </button>
         <button
           type="button"
@@ -64,12 +112,23 @@ export default function Header({
         </button>
         <button
           type="button"
+          id="tab-logs"
+          className={`nav-tab ${activeTab === 'logs' ? 'active' : ''}`}
+          aria-current={activeTab === 'logs' ? 'page' : undefined}
+          onClick={() => onSwitchTab('logs')}
+        >
+          <span className={`nav-sse-dot ${sseConnected ? 'live' : ''}`} aria-hidden="true" />
+          Logs
+          {logsCount > 0 && <span className="nav-tab-count">{logsCount}</span>}
+        </button>
+        <button
+          type="button"
           id="tab-guide"
           className={`nav-tab ${activeTab === 'guide' ? 'active' : ''}`}
           aria-current={activeTab === 'guide' ? 'page' : undefined}
           onClick={() => onSwitchTab('guide')}
         >
-          How It Works &amp; Pairing Guide
+          Guide
         </button>
       </nav>
     </>

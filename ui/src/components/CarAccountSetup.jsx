@@ -64,7 +64,7 @@ export default function CarAccountSetup({
           className="btn btn-sm"
           onClick={onToggleExpanded}
         >
-          {isCarSetupExpanded ? 'Hide' : 'Configure'}
+          Close
         </button>
       </div>
 

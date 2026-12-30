@@ -161,6 +161,13 @@ export default function SessionChart({ session }) {
         onMouseMove={handleMouseMove}
         onMouseLeave={() => setHoverIdx(null)}
       >
+        <defs>
+          <linearGradient id="sessionPowerGrad" x1="0" y1="0" x2="0" y2="1">
+            <stop offset="0%" stopColor="#1d7a52" stopOpacity="0.24" />
+            <stop offset="100%" stopColor="#1d7a52" stopOpacity="0.01" />
+          </linearGradient>
+        </defs>
+
         {/* Horizontal gridlines */}
         {[0, 0.5, 1].map((frac) => {
           const y = PAD.top + chart.innerH * (1 - frac);
@@ -186,7 +193,7 @@ export default function SessionChart({ session }) {
         })}
 
         {/* Power area + line */}
-        {chart.hasPower && <path d={chart.powerArea} className="chart-power-area" />}
+        {chart.hasPower && <path d={chart.powerArea} fill="url(#sessionPowerGrad)" />}
         <path d={chart.powerLine} className="chart-power-line" />
 
         {/* SoC line */}

@@ -1,7 +1,10 @@
 import React, { useEffect, useMemo, useRef, useState } from 'react';
 import Header from './components/Header.jsx';
-import TelemetryCards from './components/TelemetryCards.jsx';
-import ChargeControlBar from './components/ChargeControlBar.jsx';
+import HeroFlowCard from './components/HeroFlowCard.jsx';
+import LivePowerChart from './components/LivePowerChart.jsx';
+import PhaseLoadCard from './components/PhaseLoadCard.jsx';
+import BatterySocCard from './components/BatterySocCard.jsx';
+import { WeeklyEnergyChart } from './components/EnergyCharts.jsx';
 import CarAccountSetup from './components/CarAccountSetup.jsx';
 import EebusPairingPanel from './components/EebusPairingPanel.jsx';
 import LogConsole from './components/LogConsole.jsx';
@@ -60,8 +63,10 @@ export default function App() {
   const [activeTab, setActiveTab] = useState(() => {
     if (window.location.hash === '#guide') return 'guide';
     if (window.location.hash === '#sessions') return 'sessions';
+    if (window.location.hash === '#logs') return 'logs';
     return 'dashboard';
   });
+  const [liveSamples, setLiveSamples] = useState([]);
 
   const [logs, setLogs] = useState([]);
   const [sseConnected, setSseConnected] = useState(false);
@@ -80,6 +85,7 @@ export default function App() {
     const syncTabFromHash = () => {
       if (window.location.hash === '#guide') setActiveTab('guide');
       else if (window.location.hash === '#sessions') setActiveTab('sessions');
+      else if (window.location.hash === '#logs') setActiveTab('logs');
       else setActiveTab('dashboard');
     };
     window.addEventListener('hashchange', syncTabFromHash);
@@ -88,7 +94,14 @@ export default function App() {
 
   const switchTab = (tab) => {
     setActiveTab(tab);
-    const nextHash = tab === 'guide' ? '#guide' : tab === 'sessions' ? '#sessions' : '#dashboard';
+    const nextHash =
+      tab === 'guide'
+        ? '#guide'
+        : tab === 'sessions'
+          ? '#sessions'
+          : tab === 'logs'
+            ? '#logs'
+            : '#dashboard';
     if (window.location.hash !== nextHash) {
       window.history.replaceState(null, '', nextHash);
     }
@@ -106,6 +119,25 @@ export default function App() {
         if (active) {
           setStatus(data);
           setStatusError('');
+          const t = data?.telemetry || {};
+          const nextPowerW = Math.round(t.power_w || 0);
+          const nextSoc = typeof t.soc_percent === 'number' ? t.soc_percent : null;
+          const nowMs = Date.now();
+          setLiveSamples((prev) => {
+            const last = prev[prev.length - 1];
+            const changed = !last || last.power_w !== nextPowerW || last.soc_percent !== nextSoc;
+            const elapsed = last ? nowMs - new Date(last.ts).getTime() : Infinity;
+            if (!changed && elapsed < 10000) return prev;
+            const next = [
+              ...prev,
+              {
+                ts: new Date(nowMs).toISOString(),
+                power_w: nextPowerW,
+                soc_percent: nextSoc,
+              },
+            ];
+            return next.length > 60 ? next.slice(next.length - 60) : next;
+          });
         }
       } catch (err) {
         if (active) {
@@ -657,20 +689,82 @@ export default function App() {
   };
 
   const pendingPeerCount = Array.isArray(eebus.pending_peers) ? eebus.pending_peers.length : 0;
-  const isEebusExpanded = eebusOpen !== null ? eebusOpen : eebus.pairing_state !== 'connected' || pendingPeerCount > 0;
-  const isCarSetupExpanded = carSetupOpen !== null ? carSetupOpen : !oauthStatus?.configured;
+  const isEebusExpanded = eebusOpen !== null ? eebusOpen : pendingPeerCount > 0;
+  const isCarSetupExpanded =
+    carSetupOpen !== null ? carSetupOpen : Boolean(oauthStatus && !oauthStatus.configured);
 
   return (
     <div className="app-shell">
       <Header
         service={service}
+        eebus={eebus}
+        oauthStatus={oauthStatus}
         phase1={phase1}
-        phase2={phase2}
         providerDisplayName={providerDisplayName}
+        activePhases={activePhases}
+        pendingPeerCount={pendingPeerCount}
+        isEebusExpanded={isEebusExpanded}
+        isCarSetupExpanded={isCarSetupExpanded}
         activeTab={activeTab}
         sessionsCount={sessions.length}
+        logsCount={logs.length}
+        sseConnected={sseConnected}
+        onToggleEebus={() => setEebusOpen(!isEebusExpanded)}
+        onToggleCarSetup={() => setCarSetupOpen(!isCarSetupExpanded)}
         onSwitchTab={switchTab}
       />
+
+      {isCarSetupExpanded && (
+        <CarAccountSetup
+          selectedCarProvider={selectedCarProvider}
+          providerDisplayName={providerDisplayName}
+          oauthStatus={oauthStatus}
+          isCarSetupExpanded={isCarSetupExpanded}
+          oauthRedirectUri={oauthRedirectUri}
+          oauthAuthUrl={oauthAuthUrl}
+          oauthCodeInput={oauthCodeInput}
+          oauthBusy={oauthBusy}
+          oauthFeedback={oauthFeedback}
+          directTokenInput={directTokenInput}
+          testTokenOpen={testTokenOpen}
+          onToggleExpanded={() => setCarSetupOpen(false)}
+          onCarProviderChange={handleCarProviderChange}
+          onRedirectUriChange={setOauthRedirectUri}
+          onCodeInputChange={setOauthCodeInput}
+          onDirectTokenChange={setDirectTokenInput}
+          onToggleTestToken={() => setTestTokenOpen((prev) => !prev)}
+          onGenerateOAuthUrl={handleGenerateOAuthUrl}
+          onExchangeOAuthCode={handleExchangeOAuthCode}
+          onSaveDirectToken={handleSaveDirectToken}
+          onClearToken={handleClearToken}
+        />
+      )}
+
+      {isEebusExpanded && (
+        <EebusPairingPanel
+          eebus={eebus}
+          telemetry={telemetry}
+          deviceName={deviceName}
+          brandName={brandName}
+          modelName={modelName}
+          deviceType={deviceType}
+          pendingPeerCount={pendingPeerCount}
+          isEebusExpanded={isEebusExpanded}
+          copiedName={copiedName}
+          copied={copied}
+          pairingBusySki={pairingBusySki}
+          pairFeedback={pairFeedback}
+          activePhases={activePhases}
+          phasesBusy={phasesBusy}
+          phasesFeedback={phasesFeedback}
+          onToggleExpanded={() => setEebusOpen(false)}
+          onCopyDeviceName={handleCopyDeviceName}
+          onCopySKI={handleCopySKI}
+          onOpenGuide={() => switchTab('guide')}
+          onPairService={handlePairService}
+          onTogglePhase={handleTogglePhase}
+        />
+      )}
 
       {statusError && (
         <div className="banner-error" role="alert" id="api-error-banner">
@@ -679,96 +773,54 @@ export default function App() {
       )}
 
       {activeTab === 'dashboard' ? (
-        <>
-          <TelemetryCards
+        <main className="overview-stack" aria-label="Dashboard Overview">
+          <HeroFlowCard
             telemetry={telemetry}
+            eebus={eebus}
             phase2={phase2}
             providerDisplayName={providerDisplayName}
-            pollBusy={pollBusy}
-            onPollNow={handlePollNow}
-          />
-
-          <ChargeControlBar
-            telemetry={telemetry}
-            providerDisplayName={providerDisplayName}
+            activePhases={activePhases}
             victronControlEnabled={victronControlEnabled}
             chargeBusy={chargeBusy}
             chargeError={chargeError}
             victronCtrlBusy={victronCtrlBusy}
             victronCtrlError={victronCtrlError}
+            pollBusy={pollBusy}
             onSetCharge={handleSetCharge}
             onToggleVictronControl={handleToggleVictronControl}
+            onPollNow={handlePollNow}
           />
 
-          <CarAccountSetup
-            selectedCarProvider={selectedCarProvider}
-            providerDisplayName={providerDisplayName}
-            oauthStatus={oauthStatus}
-            isCarSetupExpanded={isCarSetupExpanded}
-            oauthRedirectUri={oauthRedirectUri}
-            oauthAuthUrl={oauthAuthUrl}
-            oauthCodeInput={oauthCodeInput}
-            oauthBusy={oauthBusy}
-            oauthFeedback={oauthFeedback}
-            directTokenInput={directTokenInput}
-            testTokenOpen={testTokenOpen}
-            onToggleExpanded={() => setCarSetupOpen(!isCarSetupExpanded)}
-            onCarProviderChange={handleCarProviderChange}
-            onRedirectUriChange={setOauthRedirectUri}
-            onCodeInputChange={setOauthCodeInput}
-            onDirectTokenChange={setDirectTokenInput}
-            onToggleTestToken={() => setTestTokenOpen((prev) => !prev)}
-            onGenerateOAuthUrl={handleGenerateOAuthUrl}
-            onExchangeOAuthCode={handleExchangeOAuthCode}
-            onSaveDirectToken={handleSaveDirectToken}
-            onClearToken={handleClearToken}
-          />
-
-          <EebusPairingPanel
-            eebus={eebus}
+          <LivePowerChart
             telemetry={telemetry}
-            deviceName={deviceName}
-            brandName={brandName}
-            modelName={modelName}
-            deviceType={deviceType}
-            pendingPeerCount={pendingPeerCount}
-            isEebusExpanded={isEebusExpanded}
-            copiedName={copiedName}
-            copied={copied}
-            pairingBusySki={pairingBusySki}
-            pairFeedback={pairFeedback}
-            activePhases={activePhases}
-            phasesBusy={phasesBusy}
-            phasesFeedback={phasesFeedback}
-            onToggleExpanded={() => setEebusOpen(!isEebusExpanded)}
-            onCopyDeviceName={handleCopyDeviceName}
-            onCopySKI={handleCopySKI}
-            onOpenGuide={() => switchTab('guide')}
-            onPairService={handlePairService}
-            onTogglePhase={handleTogglePhase}
+            sessions={sessions}
+            liveSamples={liveSamples}
+            providerDisplayName={providerDisplayName}
           />
+
+          <div className="overview-two-col">
+            <PhaseLoadCard
+              telemetry={telemetry}
+              activePhases={activePhases}
+              phasesBusy={phasesBusy}
+              phasesFeedback={phasesFeedback}
+              onTogglePhase={handleTogglePhase}
+            />
+            <BatterySocCard
+              telemetry={telemetry}
+              phase2={phase2}
+              providerDisplayName={providerDisplayName}
+            />
+          </div>
+
+          <WeeklyEnergyChart sessions={sessions} />
 
           <RecentSessionsPanel
             sessions={sessions}
             onViewAll={() => switchTab('sessions')}
             onSelectSession={handleSelectSession}
           />
-
-          <LogConsole
-            filteredLogs={filteredLogs}
-            sseConnected={sseConnected}
-            levelFilter={levelFilter}
-            moduleFilter={moduleFilter}
-            searchQuery={searchQuery}
-            autoScroll={autoScroll}
-            logContainerRef={logContainerRef}
-            onLevelFilterChange={setLevelFilter}
-            onModuleFilterChange={setModuleFilter}
-            onSearchQueryChange={setSearchQuery}
-            onToggleAutoScroll={() => setAutoScroll((prev) => !prev)}
-            onClearLogs={() => setLogs([])}
-          />
-        </>
+        </main>
       ) : activeTab === 'sessions' ? (
         <SessionsPage
           sessionLocFilter={sessionLocFilter}
@@ -783,6 +835,23 @@ export default function App() {
           onMonthFilterChange={setSessionMonthFilter}
           onSelectSession={handleSelectSession}
         />
+      ) : activeTab === 'logs' ? (
+        <main className="overview-stack" aria-label="Event Logs">
+          <LogConsole
+            filteredLogs={filteredLogs}
+            sseConnected={sseConnected}
+            levelFilter={levelFilter}
+            moduleFilter={moduleFilter}
+            searchQuery={searchQuery}
+            autoScroll={autoScroll}
+            logContainerRef={logContainerRef}
+            onLevelFilterChange={setLevelFilter}
+            onModuleFilterChange={setModuleFilter}
+            onSearchQueryChange={setSearchQuery}
+            onToggleAutoScroll={() => setAutoScroll((prev) => !prev)}
+            onClearLogs={() => setLogs([])}
+          />
+        </main>
       ) : (
         <GuidePage
           eebus={eebus}
